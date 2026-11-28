@@ -1416,3 +1416,255 @@ fieldset legend {
   }
 }
 .login-page{min-height:100vh;display:grid;place-items:center;background:#f5f7fb;padding:24px}.login-card{width:min(100%,420px);padding:32px;display:grid;gap:16px}.login-card h1{margin:0}.login-card p{margin:0;color:#64748b}.login-card .field{display:grid;gap:8px}.login-card input{width:100%;padding:11px 12px;border:1px solid #dbe2ea;border-radius:8px;font:inherit}.login-card .button{justify-content:center}.login-card>small{color:#64748b}
+
+/* Shared interaction and form-control treatment */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid #93c5fd;
+  outline-offset: 2px
+}
+
+button:disabled,
+.button:disabled {
+  cursor: not-allowed;
+  opacity: .55
+}
+
+.button {
+  min-height: 38px;
+  border-radius: 8px;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .1s ease
+}
+
+.button:not(:disabled):active,
+.table-action:not(:disabled):active,
+.logout-button:not(:disabled):active {
+  transform: translateY(1px)
+}
+
+.primary:focus-visible {
+  outline-color: #60a5fa
+}
+
+.secondary:focus-visible {
+  outline-color: #93c5fd
+}
+
+.danger-button,
+.button.danger-button {
+  color: #fff;
+  background: #dc2626;
+  box-shadow: 0 2px 4px #dc262622
+}
+
+.danger-button:hover:not(:disabled) {
+  background: #b91c1c
+}
+
+.user {
+  flex-wrap: wrap;
+  padding: 16px 7px 0
+}
+
+.user-info {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap
+}
+
+.logout-button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  margin-top: 9px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #65748a;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: color .15s ease, background-color .15s ease, border-color .15s ease
+}
+
+.logout-button:hover {
+  color: #b42318;
+  background: #fff4f2
+}
+
+.logout-button:focus-visible {
+  border-color: #bfdbfe
+}
+
+.logout-button:active {
+  background: #fee4e2
+}
+
+.filters {
+  flex-wrap: wrap;
+  min-width: 0
+}
+
+.search {
+  flex: 1 1 220px;
+  min-width: min(220px, 100%);
+  height: 38px;
+  border-radius: 8px;
+  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease
+}
+
+.search:focus-within {
+  border-color: #93b4f5;
+  box-shadow: 0 0 0 3px #2563eb14
+}
+
+.filters select,
+.data-filters select,
+.chart-summary select,
+.data-filters input[type="datetime-local"] {
+  min-width: 0;
+  height: 38px;
+  border: 1px solid #dce3eb;
+  border-radius: 8px;
+  padding: 0 11px;
+  color: #536278;
+  background-color: #fff;
+  font-size: 11px;
+  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease
+}
+
+.filters select {
+  flex: 0 1 190px;
+  max-width: 100%
+}
+
+.filters select:focus,
+.data-filters select:focus,
+.chart-summary select:focus,
+.data-filters input[type="datetime-local"]:focus {
+  border-color: #93b4f5;
+  outline: none;
+  box-shadow: 0 0 0 3px #2563eb14
+}
+
+.filter-active,
+.filters select.filter-active {
+  border-color: #8fb2f4 !important;
+  color: #1d4ed8 !important;
+  background-color: #f3f7ff !important
+}
+
+.chart-summary {
+  flex-wrap: wrap;
+  min-width: 0
+}
+
+.chart-summary select {
+  max-width: 100%
+}
+
+.data-filters label {
+  flex: 1 1 160px;
+  min-width: 0;
+  font-size: 10px;
+  font-weight: 600
+}
+
+.data-filters select,
+.data-filters input[type="datetime-local"] {
+  width: 100%;
+  min-width: 0
+}
+
+.device-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px
+}
+
+.table-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid #dce3eb;
+  border-radius: 7px;
+  color: #536278;
+  background: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .1s ease
+}
+
+.table-action:hover:not(:disabled) {
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+  background: #f3f7ff
+}
+
+.table-action.toggle-on {
+  color: #a16207;
+  border-color: #f5d98c
+}
+
+.table-action.toggle-off {
+  color: #047857;
+  border-color: #a7e4ce
+}
+
+.table-action.danger {
+  color: #b42318;
+  border-color: #f3c5c1;
+  background: #fff
+}
+
+.table-action.danger:hover:not(:disabled) {
+  border-color: #e9a5a0;
+  color: #991b1b;
+  background: #fff4f2
+}
+
+.table-action:disabled {
+  cursor: not-allowed;
+  opacity: .55
+}
+
+@media(max-width:650px) {
+  .filters select {
+    flex: 1 1 calc(50% - 5px);
+    min-width: 0
+  }
+
+  .data-filters label {
+    flex-basis: auto;
+    width: 100%
+  }
+
+  .chart-summary {
+    gap: 9px
+  }
+
+  .chart-summary select {
+    flex: 1 1 130px
+  }
+
+  .device-actions {
+    flex-wrap: wrap
+  }
+
+  .logout-button {
+    min-height: 42px
+  }
+}
