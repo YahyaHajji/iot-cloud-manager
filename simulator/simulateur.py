@@ -38,6 +38,7 @@ class SensorConfig:
     interval_sec: int
     password: str
     types: tuple[str, ...] = DEFAULT_MEASUREMENT_TYPES
+    silent_after: int | None = None
 
 
 def utc_timestamp():
@@ -63,6 +64,7 @@ def load_sensor_configs(raw_config):
         interval_sec = entry.get("intervalSec")
         password = entry.get("password")
         types = entry.get("types", list(DEFAULT_MEASUREMENT_TYPES))
+        silent_after = entry.get("silentAfter")
         if not isinstance(device_id, str) or not DEVICE_ID_PATTERN.fullmatch(device_id):
             raise ValueError(f"Invalid deviceId: {device_id!r}")
         if device_id in seen_device_ids:
@@ -86,8 +88,17 @@ def load_sensor_configs(raw_config):
         ):
             raise ValueError(f"types for {device_id} must be a non-empty list of unique supported measurement types")
 
+        if silent_after is not None and (
+            isinstance(silent_after, bool)
+            or not isinstance(silent_after, int)
+            or silent_after < 1
+        ):
+            raise ValueError(f"silentAfter for {device_id} must be a positive integer")
+
         seen_device_ids.add(device_id)
-        sensors.append(SensorConfig(device_id, interval_sec, password, tuple(types)))
+        sensors.append(
+            SensorConfig(device_id, interval_sec, password, tuple(types), silent_after)
+        )
 
     return sensors
 
@@ -306,6 +317,7 @@ def run_sensor(
     client.loop_start()
     next_telemetry = 0.0
     telemetry_count = 0
+    silent_logged = False
     water_volume = 0.0
     try:
         while not STOP_EVENT.is_set():
@@ -316,6 +328,21 @@ def run_sensor(
             with state_lock:
                 interval_sec = state["interval_sec"]
                 enabled = state["enabled"]
+            if (
+                sensor.silent_after is not None
+                and telemetry_count >= sensor.silent_after
+            ):
+                # Panne simulée : le capteur reste connecté mais n'envoie plus
+                # ni télémétrie ni statut, sans publier « offline ».
+                if not silent_logged:
+                    logging.warning(
+                        "%s silent after %s measurements (simulated failure)",
+                        sensor.device_id,
+                        telemetry_count,
+                    )
+                    silent_logged = True
+                STOP_EVENT.wait(0.5)
+                continue
             if enabled and now >= next_telemetry:
                 telemetry_count += 1
                 is_anomaly = anomaly_every_n > 0 and telemetry_count % anomaly_every_n == 0
