@@ -13,9 +13,17 @@ par défaut.
 | `MQTT_HOST` | non | `localhost` | Hôte du broker MQTT |
 | `MQTT_PORT` | non | `1883` | Port du broker MQTT |
 | `MQTT_TLS` | non | `false` | Active TLS avec les certificats CA de confiance du système (`true` ou `false`) |
-| `SIMULATOR_SENSORS` | oui | aucune | Tableau JSON de capteurs avec `deviceId`, `intervalSec` et `password` |
+| `MQTT_CA_CERTS` | non | certificats système | Chemin du certificat CA PEM à utiliser lorsque TLS est activé |
+| `SIMULATOR_SENSORS` | oui | aucune | Tableau JSON de capteurs avec `deviceId`, `intervalSec`, `password` et, facultativement, `types` |
 | `HEARTBEAT_INTERVAL_SEC` | non | `30` | Intervalle des messages de statut online, de 1 à 3600 secondes |
 | `ANOMALY_EVERY_N` | non | `0` (désactivé) | Une température de 45 °C est envoyée à chaque N-ième mesure; `0` désactive le mode |
+
+Les types disponibles sont `temperature`, `humidity`, `pressure`, `co2`,
+`water_volume` et `presence`. Leurs valeurs respectent les plages du
+[contrat MQTT](../CONTRAT_MQTT.md); les valeurs normales simulées sont plus
+resserrées pour ressembler à des mesures réalistes. `water_volume` augmente
+progressivement à chaque message. Si `types` est omis, le simulateur conserve
+le comportement existant : température et humidité.
 
 Exemple de structure, avec un mot de passe factice à remplacer localement :
 
@@ -24,7 +32,8 @@ Exemple de structure, avec un mot de passe factice à remplacer localement :
   {
     "deviceId": "sensor-room-01",
     "intervalSec": 5,
-    "password": "CHANGE_ME"
+    "password": "CHANGE_ME",
+    "types": ["temperature", "humidity", "co2"]
   }
 ]
 ```
@@ -50,7 +59,7 @@ mot de passe de test local qui correspond au compte créé avec `mosquitto_passw
 export MQTT_HOST=localhost
 export MQTT_PORT=1883
 export MQTT_TLS=false
-export SIMULATOR_SENSORS='[{"deviceId":"sensor-room-01","intervalSec":5,"password":"CHANGE_ME"}]'
+export SIMULATOR_SENSORS='[{"deviceId":"sensor-room-01","intervalSec":5,"password":"CHANGE_ME","types":["temperature","humidity","co2"]}]'
 export HEARTBEAT_INTERVAL_SEC=30
 export ANOMALY_EVERY_N=5
 python simulator/simulateur.py
@@ -62,6 +71,48 @@ du broker avec les autorités de certification du système.
 
 Le mode anomalie est facultatif; supprimez `ANOMALY_EVERY_N` ou mettez-le à `0`
 pour le désactiver.
+
+## Connexion TLS au broker de démonstration
+
+Le broker distant accepte TLS sur le port `8883`. Le nom d'hôte doit être
+fourni sans le préfixe `ssl://`; Paho active TLS grâce à `MQTT_TLS` :
+
+```sh
+export MQTT_HOST=iot-manager-yahya.duckdns.org
+export MQTT_PORT=8883
+export MQTT_TLS=true
+export MQTT_CA_CERTS=/etc/letsencrypt/live/iot-manager-yahya.duckdns.org/chain.pem
+```
+
+Le certificat CA doit être lisible depuis l'environnement qui exécute le
+simulateur. Ne désactivez pas la vérification TLS sur un broker réel.
+
+## Scénario de démo pour la soutenance
+
+Créer ces capteurs dans l'application avant de lancer le simulateur; utiliser
+leurs identifiants et mots de passe MQTT correspondants. Configurer l'alerte
+de `sensor-room-01` sur une température supérieure à `27 °C`.
+
+| Capteur | Types et valeurs normales | Seuil d'alerte | Résultat attendu |
+| --- | --- | --- | --- |
+| `sensor-room-01` | Température `20–26 °C`, humidité `35–65 %` | Température `> 27 °C` | Avec `ANOMALY_EVERY_N=5`, une mesure à `45 °C` (toujours dans la plage contractuelle) déclenche l'alerte à chaque cinquième publication. |
+| `sensor-air-01` | CO₂ `400–2000 ppm`, pression `980–1030 hPa` | CO₂ `> 2000 ppm` | Mesures visibles dans le dashboard; aucune alerte CO₂ attendue. |
+| `water-meter-01` | Volume d'eau cumulé croissant (`L`), présence `0` ou `1` | — | Les mesures du compteur ne diminuent pas et la présence reste binaire. |
+
+Configuration `SIMULATOR_SENSORS` correspondante (remplacer les mots de passe
+factices localement) :
+
+```json
+[
+  {"deviceId":"sensor-room-01","intervalSec":5,"password":"CHANGE_ME","types":["temperature","humidity"]},
+  {"deviceId":"sensor-air-01","intervalSec":5,"password":"CHANGE_ME","types":["co2","pressure"]},
+  {"deviceId":"water-meter-01","intervalSec":5,"password":"CHANGE_ME","types":["water_volume","presence"]}
+]
+```
+
+Lancer avec `ANOMALY_EVERY_N=5`; vérifier les statuts en ligne, les mesures des
+trois capteurs et l'alerte de température. Le simulateur écoute aussi `commands`
+et publie les accusés sur `commands/ack`.
 
 ## Lancement avec Docker
 

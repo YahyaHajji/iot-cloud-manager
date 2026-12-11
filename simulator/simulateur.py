@@ -14,6 +14,21 @@ import paho.mqtt.client as mqtt
 
 
 DEVICE_ID_PATTERN = re.compile(r"^[a-z0-9-]{3,50}$")
+MEASUREMENT_TYPES = {
+    "temperature": ("°C", -40.0, 85.0),
+    "humidity": ("%", 0.0, 100.0),
+    "pressure": ("hPa", 300.0, 1100.0),
+    "co2": ("ppm", 0.0, 10000.0),
+    "water_volume": ("L", 0.0, None),
+    "presence": ("bool", 0.0, 1.0),
+}
+DEFAULT_MEASUREMENT_TYPES = ("temperature", "humidity")
+SIMULATION_RANGES = {
+    "temperature": (20.0, 26.0),
+    "humidity": (35.0, 65.0),
+    "pressure": (980.0, 1030.0),
+    "co2": (400.0, 2000.0),
+}
 STOP_EVENT = threading.Event()
 
 
@@ -22,6 +37,7 @@ class SensorConfig:
     device_id: str
     interval_sec: int
     password: str
+    types: tuple[str, ...] = DEFAULT_MEASUREMENT_TYPES
 
 
 def utc_timestamp():
@@ -46,43 +62,63 @@ def load_sensor_configs(raw_config):
         device_id = entry.get("deviceId")
         interval_sec = entry.get("intervalSec")
         password = entry.get("password")
+        types = entry.get("types", list(DEFAULT_MEASUREMENT_TYPES))
         if not isinstance(device_id, str) or not DEVICE_ID_PATTERN.fullmatch(device_id):
             raise ValueError(f"Invalid deviceId: {device_id!r}")
         if device_id in seen_device_ids:
             raise ValueError(f"Duplicate deviceId: {device_id}")
-        if isinstance(interval_sec, bool) or not isinstance(interval_sec, int) or not 1 <= interval_sec <= 3600:
+        if (
+            isinstance(interval_sec, bool)
+            or not isinstance(interval_sec, int)
+            or not 1 <= interval_sec <= 3600
+        ):
             raise ValueError(f"intervalSec for {device_id} must be between 1 and 3600")
         if not isinstance(password, str) or not password.strip():
             raise ValueError(f"Sensor {device_id} must have a non-empty password")
+        if (
+            not isinstance(types, list)
+            or not types
+            or any(
+                not isinstance(item, str) or item not in MEASUREMENT_TYPES
+                for item in types
+            )
+            or len(types) != len(set(types))
+        ):
+            raise ValueError(f"types for {device_id} must be a non-empty list of unique supported measurement types")
 
         seen_device_ids.add(device_id)
-        sensors.append(SensorConfig(device_id, interval_sec, password))
+        sensors.append(SensorConfig(device_id, interval_sec, password, tuple(types)))
 
     return sensors
 
 
-def telemetry_payload(device_id, anomaly=False):
+def telemetry_payload(device_id, types=DEFAULT_MEASUREMENT_TYPES, anomaly=False, water_volume=None):
+    measurements = []
+    for measurement_type in types:
+        unit = MEASUREMENT_TYPES[measurement_type][0]
+        if measurement_type == "temperature" and anomaly:
+            value = 45.0
+        elif measurement_type == "water_volume" and water_volume is not None:
+            value = round(water_volume, 2)
+        elif measurement_type == "presence":
+            value = random.choice((0, 1))
+        elif measurement_type == "water_volume":
+            value = round(random.uniform(0.0, 1000.0), 2)
+        else:
+            lower, upper = SIMULATION_RANGES[measurement_type]
+            value = round(random.uniform(lower, upper), 1)
+        measurements.append({"type": measurement_type, "value": value, "unit": unit})
+
     return {
         "schemaVersion": 1,
         "messageId": str(uuid.uuid4()),
         "deviceId": device_id,
         "timestamp": utc_timestamp(),
-        "measurements": [
-            {
-                "type": "temperature",
-                "value": 45.0 if anomaly else round(random.uniform(18.0, 30.0), 1),
-                "unit": "°C",
-            },
-            {
-                "type": "humidity",
-                "value": round(random.uniform(35.0, 65.0), 1),
-                "unit": "%",
-            },
-        ],
+        "measurements": measurements,
     }
 
 
-def status_payload(device_id, status, interval_sec=None, reason=None):
+def status_payload(device_id, status, interval_sec=None, reason=None, enabled=True):
     payload = {
         "schemaVersion": 1,
         "deviceId": device_id,
@@ -93,7 +129,7 @@ def status_payload(device_id, status, interval_sec=None, reason=None):
             {
                 "timestamp": utc_timestamp(),
                 "intervalSec": interval_sec,
-                "enabled": True,
+                "enabled": enabled,
                 "firmware": "sim-1.0.0",
             }
         )
@@ -102,6 +138,42 @@ def status_payload(device_id, status, interval_sec=None, reason=None):
     if reason:
         payload["reason"] = reason
     return payload
+
+
+def process_command(command, state):
+    command_id = command.get("commandId")
+    command_type = command.get("type")
+    params = command.get("params")
+    if (
+        type(command.get("schemaVersion")) is not int
+        or command["schemaVersion"] != 1
+        or not isinstance(command_id, str)
+        or not command_id
+    ):
+        return command_id, "error", "schemaVersion 1 and commandId are required", False
+    if not isinstance(params, dict):
+        return command_id, "error", "params must be an object", False
+
+    if command_type == "set_interval":
+        interval_sec = params.get("intervalSec")
+        if (
+            isinstance(interval_sec, bool)
+            or not isinstance(interval_sec, int)
+            or not 1 <= interval_sec <= 3600
+        ):
+            return command_id, "error", "intervalSec must be between 1 and 3600", False
+        previous_interval = state["interval_sec"]
+        state["interval_sec"] = interval_sec
+        return command_id, "ok", f"intervalSec changed from {previous_interval} to {interval_sec}", True
+    if command_type == "enable":
+        state["enabled"] = True
+        return command_id, "ok", "Sensor enabled", True
+    if command_type == "disable":
+        state["enabled"] = False
+        return command_id, "ok", "Sensor disabled", True
+    if command_type == "ping":
+        return command_id, "ok", "pong", False
+    return command_id, "error", f"Unknown command type: {command_type}", False
 
 
 def publish(client, topic, payload, retain=False):
@@ -123,7 +195,7 @@ def parse_mqtt_tls(value):
     return normalized == "true"
 
 
-def create_mqtt_client(sensor, mqtt_tls):
+def create_mqtt_client(sensor, mqtt_tls, mqtt_ca_certs=None):
     client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
         client_id=sensor.device_id,
@@ -131,7 +203,10 @@ def create_mqtt_client(sensor, mqtt_tls):
     )
     client.username_pw_set(sensor.device_id, sensor.password)
     if mqtt_tls:
-        client.tls_set()
+        if mqtt_ca_certs:
+            client.tls_set(ca_certs=mqtt_ca_certs)
+        else:
+            client.tls_set()
     topic_prefix = f"iot/devices/{sensor.device_id}"
     client.will_set(
         f"{topic_prefix}/status",
@@ -144,12 +219,15 @@ def create_mqtt_client(sensor, mqtt_tls):
 
 def run_sensor(
     sensor, broker_host, broker_port, heartbeat_interval_sec,
-    anomaly_every_n=0, mqtt_tls=False
+    anomaly_every_n=0, mqtt_tls=False, mqtt_ca_certs=None
 ):
     topic_prefix = f"iot/devices/{sensor.device_id}"
     connected = threading.Event()
+    state_changed = threading.Event()
+    state_lock = threading.Lock()
+    state = {"interval_sec": sensor.interval_sec, "enabled": True}
     next_heartbeat = 0.0
-    client = create_mqtt_client(sensor, mqtt_tls)
+    client = create_mqtt_client(sensor, mqtt_tls, mqtt_ca_certs)
 
     def on_connect(mqtt_client, _userdata, _flags, reason_code, _properties):
         nonlocal next_heartbeat
@@ -158,19 +236,61 @@ def run_sensor(
             return
         connected.set()
         next_heartbeat = time.monotonic() + heartbeat_interval_sec
+        mqtt_client.subscribe(f"{topic_prefix}/commands", qos=1)
+        with state_lock:
+            interval_sec = state["interval_sec"]
+            enabled = state["enabled"]
         publish(
             mqtt_client,
             f"{topic_prefix}/status",
-            status_payload(sensor.device_id, "online", sensor.interval_sec),
+            status_payload(sensor.device_id, "online", interval_sec, enabled=enabled),
             retain=True,
         )
-        logging.info("%s connected; telemetry every %ss", sensor.device_id, sensor.interval_sec)
+        logging.info("%s connected; telemetry every %ss", sensor.device_id, interval_sec)
 
     def on_disconnect(_mqtt_client, _userdata, _disconnect_flags, _reason_code, _properties):
         connected.clear()
 
+    def on_message(mqtt_client, _userdata, message):
+        try:
+            command = json.loads(message.payload.decode("utf-8"))
+            if not isinstance(command, dict):
+                raise ValueError("command must be a JSON object")
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+            logging.warning("Invalid command for %s: %s", sensor.device_id, error)
+            return
+        if not isinstance(command.get("commandId"), str) or not command["commandId"]:
+            logging.warning("Ignoring command for %s without a valid commandId", sensor.device_id)
+            return
+
+        with state_lock:
+            command_id, result, text, status_changed = process_command(command, state)
+            interval_sec = state["interval_sec"]
+            enabled = state["enabled"]
+        publish(
+            mqtt_client,
+            f"{topic_prefix}/commands/ack",
+            {
+                "schemaVersion": 1,
+                "commandId": command_id,
+                "deviceId": sensor.device_id,
+                "result": result,
+                "message": text,
+                "timestamp": utc_timestamp(),
+            },
+        )
+        if status_changed:
+            publish(
+                mqtt_client,
+                f"{topic_prefix}/status",
+                status_payload(sensor.device_id, "online", interval_sec, enabled=enabled),
+                retain=True,
+            )
+            state_changed.set()
+
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
+    client.on_message = on_message
 
     while not STOP_EVENT.is_set():
         try:
@@ -186,32 +306,49 @@ def run_sensor(
     client.loop_start()
     next_telemetry = 0.0
     telemetry_count = 0
+    water_volume = 0.0
     try:
         while not STOP_EVENT.is_set():
             if not connected.wait(timeout=0.5):
                 continue
 
             now = time.monotonic()
-            if now >= next_telemetry:
+            with state_lock:
+                interval_sec = state["interval_sec"]
+                enabled = state["enabled"]
+            if enabled and now >= next_telemetry:
                 telemetry_count += 1
                 is_anomaly = anomaly_every_n > 0 and telemetry_count % anomaly_every_n == 0
+                water_volume = round(water_volume + random.uniform(0.01, 0.5), 2)
                 publish(
                     client,
                     f"{topic_prefix}/telemetry",
-                    telemetry_payload(sensor.device_id, anomaly=is_anomaly),
+                    telemetry_payload(
+                        sensor.device_id,
+                        types=sensor.types,
+                        anomaly=is_anomaly,
+                        water_volume=water_volume,
+                    ),
                 )
-                next_telemetry = now + sensor.interval_sec
+                next_telemetry = now + interval_sec
             if now >= next_heartbeat:
+                with state_lock:
+                    interval_sec = state["interval_sec"]
+                    enabled = state["enabled"]
                 publish(
                     client,
                     f"{topic_prefix}/status",
-                    status_payload(sensor.device_id, "online", sensor.interval_sec),
+                    status_payload(sensor.device_id, "online", interval_sec, enabled=enabled),
                     retain=True,
                 )
                 next_heartbeat = now + heartbeat_interval_sec
 
-            wait_for = min(next_telemetry, next_heartbeat) - time.monotonic()
-            STOP_EVENT.wait(max(0.0, wait_for))
+            next_event = next_telemetry if enabled else next_heartbeat
+            wait_for = min(next_event, next_heartbeat) - time.monotonic()
+            state_changed.wait(min(0.5, max(0.0, wait_for)))
+            if state_changed.is_set():
+                next_telemetry = time.monotonic()
+                state_changed.clear()
     finally:
         if client.is_connected():
             result = publish(
@@ -235,6 +372,7 @@ def main():
     broker_host = os.getenv("MQTT_HOST", "localhost")
     broker_port = int(os.getenv("MQTT_PORT", "1883"))
     mqtt_tls = parse_mqtt_tls(os.getenv("MQTT_TLS", "false"))
+    mqtt_ca_certs = os.getenv("MQTT_CA_CERTS")
     heartbeat_interval_sec = int(os.getenv("HEARTBEAT_INTERVAL_SEC", "30"))
     if not 1 <= heartbeat_interval_sec <= 3600:
         raise ValueError("HEARTBEAT_INTERVAL_SEC must be between 1 and 3600")
@@ -258,6 +396,7 @@ def main():
                 heartbeat_interval_sec,
                 anomaly_every_n,
                 mqtt_tls,
+                mqtt_ca_certs,
             ),
             name=sensor.device_id,
         )

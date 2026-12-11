@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from simulateur import load_sensor_configs, telemetry_payload
+from simulateur import load_sensor_configs, process_command, telemetry_payload
 
 
 DEVICE_ID_PATTERN = re.compile(r"^[a-z0-9-]{3,50}$")
@@ -38,6 +38,30 @@ def test_telemetry_payload_can_generate_an_in_range_anomaly():
 
     assert temperature["value"] == 45.0
     assert -40 <= temperature["value"] <= 85
+
+
+def test_telemetry_payload_supports_all_contract_measurement_types():
+    types = ["temperature", "humidity", "pressure", "co2", "water_volume", "presence"]
+    payload = telemetry_payload("sensor-room-01", types=types, water_volume=12.5)
+    measurements = {measurement["type"]: measurement for measurement in payload["measurements"]}
+    contract = {
+        "temperature": ("°C", -40, 85),
+        "humidity": ("%", 0, 100),
+        "pressure": ("hPa", 300, 1100),
+        "co2": ("ppm", 0, 10000),
+        "water_volume": ("L", 0, None),
+        "presence": ("bool", 0, 1),
+    }
+
+    assert set(measurements) == set(types)
+    for measurement_type, (unit, minimum, maximum) in contract.items():
+        measurement = measurements[measurement_type]
+        assert measurement["unit"] == unit
+        assert measurement["value"] >= minimum
+        if maximum is not None:
+            assert measurement["value"] <= maximum
+    assert measurements["water_volume"]["value"] == 12.5
+    assert measurements["presence"]["value"] in (0, 1)
 
 
 def test_load_sensor_configs_rejects_invalid_json():
@@ -73,3 +97,75 @@ def test_load_sensor_configs_loads_credentials_without_changing_them():
     assert sensors[0].device_id == "sensor-room-01"
     assert sensors[0].interval_sec == 5
     assert sensors[0].password == "CHANGE_ME"
+    assert sensors[0].types == ("temperature", "humidity")
+
+
+def test_load_sensor_configs_loads_selected_types():
+    sensors = load_sensor_configs(
+        json.dumps(
+            [
+                {
+                    "deviceId": "sensor-room-01",
+                    "intervalSec": 5,
+                    "password": "CHANGE_ME",
+                    "types": ["temperature", "co2"],
+                }
+            ]
+        )
+    )
+
+    assert sensors[0].types == ("temperature", "co2")
+
+
+@pytest.mark.parametrize("types", [[], ["unknown"], ["co2", "co2"], "co2"])
+def test_load_sensor_configs_rejects_invalid_types(types):
+    with pytest.raises(ValueError, match="types for sensor-room-01"):
+        load_sensor_configs(
+            json.dumps(
+                [
+                    {
+                        "deviceId": "sensor-room-01",
+                        "intervalSec": 5,
+                        "password": "CHANGE_ME",
+                        "types": types,
+                    }
+                ]
+            )
+        )
+
+
+def test_process_command_updates_sensor_state_and_acknowledges_results():
+    state = {"interval_sec": 5, "enabled": True}
+
+    assert process_command(
+        {"schemaVersion": 1, "commandId": "cmd-1", "type": "set_interval", "params": {"intervalSec": 10}},
+        state,
+    ) == ("cmd-1", "ok", "intervalSec changed from 5 to 10", True)
+    assert state["interval_sec"] == 10
+    assert process_command(
+        {"schemaVersion": 1, "commandId": "cmd-2", "type": "disable", "params": {}},
+        state,
+    ) == ("cmd-2", "ok", "Sensor disabled", True)
+    assert state["enabled"] is False
+    assert process_command(
+        {"schemaVersion": 1, "commandId": "cmd-3", "type": "enable", "params": {}},
+        state,
+    ) == ("cmd-3", "ok", "Sensor enabled", True)
+    assert state["enabled"] is True
+    assert process_command(
+        {"schemaVersion": 1, "commandId": "cmd-4", "type": "ping", "params": {}},
+        state,
+    ) == ("cmd-4", "ok", "pong", False)
+
+
+def test_process_command_rejects_invalid_interval_without_changing_state():
+    state = {"interval_sec": 5, "enabled": True}
+
+    result = process_command(
+        {"schemaVersion": 1, "commandId": "cmd-1", "type": "set_interval", "params": {"intervalSec": True}},
+        state,
+    )
+
+    assert result[1] == "error"
+    assert result[3] is False
+    assert state["interval_sec"] == 5
