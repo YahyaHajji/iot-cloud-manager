@@ -14,7 +14,7 @@ par défaut.
 | `MQTT_PORT` | non | `1883` | Port du broker MQTT |
 | `MQTT_TLS` | non | `false` | Active TLS avec les certificats CA de confiance du système (`true` ou `false`) |
 | `MQTT_CA_CERTS` | non | certificats système | Chemin du certificat CA PEM à utiliser lorsque TLS est activé |
-| `SIMULATOR_SENSORS` | oui | aucune | Tableau JSON de capteurs avec `deviceId`, `intervalSec`, `password` et, facultativement, `types` |
+| `SIMULATOR_SENSORS` | oui | aucune | Tableau JSON de capteurs avec `deviceId`, `intervalSec`, `password` et, facultativement, `types` et `silentAfter` |
 | `HEARTBEAT_INTERVAL_SEC` | non | `30` | Intervalle des messages de statut online, de 1 à 3600 secondes |
 | `ANOMALY_EVERY_N` | non | `0` (désactivé) | Une température de 45 °C est envoyée à chaque N-ième mesure; `0` désactive le mode |
 
@@ -139,3 +139,48 @@ placez aucun vrai mot de passe dans un exemple, une commande enregistrée ou Git
 python -m pip install -r simulator/requirements-dev.txt
 python -m pytest simulator/test_simulateur.py
 ```
+
+## Scénarios de panne
+
+### Capteur silencieux (`silentAfter`, test T7)
+
+L'option `silentAfter` simule un capteur bloqué : après N mesures, il reste
+connecté au broker mais n'envoie plus ni télémétrie ni statut, et ne publie pas
+`offline`. Le backend doit alors passer le capteur hors ligne après
+`3 × intervalSec`.
+
+```json
+[{"deviceId":"sensor-room-01","intervalSec":5,"password":"CHANGE_ME","silentAfter":5}]
+```
+
+Résultat attendu : 5 mesures visibles, puis le capteur passe `OFFLINE` environ
+15 secondes plus tard (le planificateur du backend vérifie toutes les 10 secondes).
+
+### Arrêt brutal (Last Will, test T6)
+
+```bash
+docker kill iot-simulator   # adapter au nom réel du conteneur (docker compose ps)
+```
+
+Mosquitto publie le message « testament » : les capteurs passent `OFFLINE` sans
+attendre `3 × intervalSec`.
+
+### Charge : 10 capteurs à 5 secondes (NF7)
+
+Créer `sensor-load-01` à `sensor-load-10` dans l'application (un mot de passe
+MQTT chacun, jamais versionné), puis :
+
+```bash
+export SIMULATOR_SENSORS=$(python3 - <<'PY'
+import json
+print(json.dumps([
+    {"deviceId": f"sensor-load-{i:02d}", "intervalSec": 5, "password": "CHANGE_ME"}
+    for i in range(1, 11)
+]))
+PY
+)
+```
+
+Remplacer `CHANGE_ME` par les vrais mots de passe. Débit attendu : 10 capteurs
+× 12 messages par minute = 120 mesures par minute. Vérifier dans Grafana que
+`mqtt_messages_accepted_total` suit ce débit et que les rejets restent à zéro.

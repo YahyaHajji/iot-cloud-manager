@@ -1,11 +1,19 @@
 import json
 import re
+import threading
 import uuid
 from datetime import datetime, timezone
 
 import pytest
 
-from simulateur import load_sensor_configs, process_command, telemetry_payload
+import simulateur
+from simulateur import (
+    SensorConfig,
+    load_sensor_configs,
+    process_command,
+    run_sensor,
+    telemetry_payload,
+)
 
 
 DEVICE_ID_PATTERN = re.compile(r"^[a-z0-9-]{3,50}$")
@@ -169,3 +177,95 @@ def test_process_command_rejects_invalid_interval_without_changing_state():
     assert result[1] == "error"
     assert result[3] is False
     assert state["interval_sec"] == 5
+
+
+def _config(**extra):
+    return json.dumps(
+        [{"deviceId": "sensor-room-01", "intervalSec": 5, "password": "CHANGE_ME", **extra}]
+    )
+
+
+def test_silent_after_is_optional_and_loaded():
+    assert load_sensor_configs(_config())[0].silent_after is None
+    assert load_sensor_configs(_config(silentAfter=3))[0].silent_after == 3
+
+
+@pytest.mark.parametrize("value", [0, -1, "3", 1.5, True])
+def test_load_sensor_configs_rejects_invalid_silent_after(value):
+    with pytest.raises(ValueError, match="silentAfter for sensor-room-01"):
+        load_sensor_configs(_config(silentAfter=value))
+
+
+class _FakeResult:
+    rc = 0
+
+    def wait_for_publish(self, timeout=None):
+        pass
+
+
+class _FakeClient:
+    def __init__(self):
+        self.published = []
+        self.on_connect = None
+        self.on_disconnect = None
+        self.on_message = None
+        self.connected = False
+
+    def connect(self, *_args, **_kwargs):
+        self.connected = True
+
+    def loop_start(self):
+        class _Ok:
+            is_failure = False
+
+        self.on_connect(self, None, None, _Ok(), None)
+
+    def loop_stop(self):
+        pass
+
+    def subscribe(self, *_args, **_kwargs):
+        pass
+
+    def is_connected(self):
+        return self.connected
+
+    def disconnect(self):
+        self.connected = False
+
+    def publish(self, topic, payload, qos=0, retain=False):
+        self.published.append((topic, json.loads(payload)))
+        return _FakeResult()
+
+
+def _run_sensor_for(monkeypatch, sensor, duration):
+    fake = _FakeClient()
+    monkeypatch.setattr(simulateur, "create_mqtt_client", lambda *_a, **_k: fake)
+    simulateur.STOP_EVENT.clear()
+    thread = threading.Thread(
+        target=run_sensor, args=(sensor, "localhost", 1883, 3600), daemon=True
+    )
+    thread.start()
+    threading.Timer(duration, simulateur.STOP_EVENT.set).start()
+    thread.join(timeout=duration + 5)
+    simulateur.STOP_EVENT.clear()
+    return fake
+
+
+def test_sensor_goes_silent_but_stays_connected(monkeypatch):
+    sensor = SensorConfig("sensor-room-01", 1, "CHANGE_ME", silent_after=2)
+    fake = _run_sensor_for(monkeypatch, sensor, 5)
+
+    telemetry = [p for t, p in fake.published if t.endswith("/telemetry")]
+    statuses = [p["status"] for t, p in fake.published if t.endswith("/status")]
+    assert len(telemetry) == 2
+    # « online » au démarrage, « offline » seulement à l'arrêt propre : jamais
+    # de statut publié pendant la panne simulée.
+    assert statuses == ["online", "offline"]
+
+
+def test_sensor_without_silent_after_keeps_sending(monkeypatch):
+    sensor = SensorConfig("sensor-room-01", 1, "CHANGE_ME")
+    fake = _run_sensor_for(monkeypatch, sensor, 3.5)
+
+    telemetry = [p for t, p in fake.published if t.endswith("/telemetry")]
+    assert len(telemetry) >= 3
