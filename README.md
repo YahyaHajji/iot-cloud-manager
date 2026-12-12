@@ -184,3 +184,4 @@ Les quatre contrôles s'exécutent à chaque pull request.
 | Nisrine | Backend | API Spring Boot, base de données, JWT, alertes |
 | Hamza | Frontend | Application React, intégration de l'API |
 | Yahya | Cloud et DevOps | Infrastructure Oracle Cloud, Docker, Nginx et HTTPS, sécurité MQTT, CI/CD, supervision |
+
