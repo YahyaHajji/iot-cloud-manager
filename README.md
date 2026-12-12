@@ -96,6 +96,19 @@ Toutes les routes, sauf la connexion et `/actuator/health`, demandent l'en-tête
 
 Chaque capteur se connecte avec son `deviceId` comme nom d'utilisateur et ne peut publier que dans ses propres topics (ACL dans `deploy/mosquitto/acl`). Le détail des messages est dans [`CONTRAT_MQTT.md`](CONTRAT_MQTT.md).
 
+## Scénario de démo
+
+Créer ces capteurs dans l'application avant la démonstration :
+
+| Capteur | Mesures simulées | Seuil d'alerte | Résultat attendu |
+|---|---|---|---|
+| `sensor-room-01` | Température `20–26 °C`, humidité `35–65 %` | Température `> 27 °C` | Avec `ANOMALY_EVERY_N=5`, une lecture à `45 °C` déclenche une alerte. |
+| `sensor-air-01` | CO₂ `400–2000 ppm`, pression `980–1030 hPa` | CO₂ `> 2000 ppm` | Mesures visibles, sans alerte CO₂. |
+| `water-meter-01` | Volume d'eau croissant (`L`), présence `0` ou `1` | — | Valeurs cumulées et présence binaire visibles dans le dashboard. |
+
+La configuration des capteurs et les étapes de lancement sont décrites dans le
+[README du simulateur](simulator/README.md#scénario-de-démo-pour-la-soutenance).
+
 ## Déploiement sur un serveur
 
 Prérequis : Docker avec Compose, un nom de domaine qui pointe vers le serveur, les ports 80 et 443 ouverts, un certificat Let's Encrypt.
