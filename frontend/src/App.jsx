@@ -4,6 +4,7 @@ import {BrowserRouter, NavLink,Route, Routes,useLocation, Navigate,} from "react
 import { Activity,AlertTriangle, BarChart3, Bell, ChevronLeft, ChevronRight,CircleHelp,Cloud,Database,Edit2,LayoutDashboard,MapPin, Menu,Plus, RefreshCw, Search,Server,SlidersHorizontal,Wifi,WifiOff,X,} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,Cell,Pie,PieChart,ResponsiveContainer,Tooltip,XAxis,YAxis, } from "recharts";
 import { devicesService, measurementsService, alertsService, apiErrorMessage, } from "./servicesLayer";
+import { createAutoRefreshController } from "./utils/autoRefreshController";
 import { useSession, clearSession, isAdmin, requireAdmin } from "./auth";
 import Login from "./Login";
 import { validateSensor } from "./utils/sensorValidation";
@@ -25,6 +26,28 @@ const nav = [
   ["/donnees", "Données", BarChart3],
 ];
 const stamp = (s) => s ? new Date(s).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short",}) : "—";
+
+function latestMeasurements(devices) {
+  return devices.flatMap((device) => (device.lastMeasurements || []).map((measurement) => ({
+    ...measurement,
+    deviceId: device.deviceId,
+    measuredAt: measurement.measuredAt || measurement.timestamp || device.lastSeenAt,
+  }))).filter((measurement) => measurement.measuredAt);
+}
+
+function mergeMeasurements(existing, incoming) {
+  const merged = new Map(existing.map((measurement) => [
+    `${measurement.deviceId}\u0000${measurement.type}\u0000${measurement.measuredAt || measurement.timestamp}`,
+    measurement,
+  ]));
+  incoming.forEach((measurement) => merged.set(
+    `${measurement.deviceId}\u0000${measurement.type}\u0000${measurement.measuredAt || measurement.timestamp}`,
+    measurement,
+  ));
+  return [...merged.values()].sort((a, b) =>
+    (a.measuredAt || a.timestamp || "").localeCompare(b.measuredAt || b.timestamp || ""),
+  );
+}
 
 function Layout({ children, alertCount }) {
   const loc = useLocation(),
@@ -250,6 +273,7 @@ function Dashboard({
   loading,
   error,
   onRefresh,
+  refreshing,
   updatedAt,
 }) {
   const online = devices.filter((d) => d.status === "online").length,
@@ -307,7 +331,7 @@ function Dashboard({
         title="Vue d’ensemble"
         description="Suivez l’activité de votre parc IoT en temps réel."
         action={
-          <button className="button secondary refresh" onClick={onRefresh}>
+          <button className="button secondary refresh" onClick={onRefresh} disabled={refreshing}>
             <RefreshCw size={14} />{" "}
             {updatedAt ? `Actualisé ${stamp(updatedAt)}` : "Actualiser"}
           </button>
@@ -702,7 +726,7 @@ function SensorForm({ initial, onClose, onSave, devices }) {
     </div>
   );
 }
-function Sensors({ devices, reload }) {
+function Sensors({ devices, reload, error, refreshing }) {
   const session = useSession();
   const canManage = isAdmin(session);
   const [query, setQuery] = useState(""),
@@ -746,6 +770,7 @@ function Sensors({ devices, reload }) {
           </button>
         )}
       />
+      {error && <div className="error-state"><AlertTriangle />{error}<button className="button secondary" onClick={reload} disabled={refreshing}>Réessayer</button></div>}
       {notice && <div className="success-banner">{notice}</div>}
       <section className="card inventory">
         <div className="inventory-head">
@@ -756,7 +781,7 @@ function Sensors({ devices, reload }) {
               votre parc
             </p>
           </div>
-          <button className="button secondary refresh" onClick={reload}>
+          <button className="button secondary refresh" onClick={reload} disabled={refreshing}>
             <RefreshCw size={15} /> Actualiser
           </button>
         </div>
@@ -1027,55 +1052,20 @@ function Devices({ devices }) {
     </>
   );
 }
-function Alerts({ devices }) {
-  const [alerts, setAlerts] = useState([]),
-    [loading, setLoading] = useState(true),
-    [error, setError] = useState(""),
-    [device, setDevice] = useState("all"),
+function Alerts({ devices, alerts, error, loading, refreshing, onRefresh }) {
+  const [device, setDevice] = useState("all"),
     [severity, setSeverity] = useState("all");
-  const load = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const rows =
-        device === "all"
-          ? await alertsService.list()
-          : await alertsService.byDevice(device);
-      setAlerts(rows.map((a) => ({ ...a, severity: a.severity || "WARNING" })));
-    } catch (e) {
-      setError(apiErrorMessage(e));
-    } finally {
-      setLoading(false);
-    }
-  };
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    setError("");
-    (device === "all" ? alertsService.list() : alertsService.byDevice(device))
-      .then((rows) => {
-        if (alive)
-          setAlerts(
-            rows.map((a) => ({ ...a, severity: a.severity || "WARNING" })),
-          );
-      })
-      .catch((e) => {
-        if (alive) setError(apiErrorMessage(e));
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [device]);
-  const visible = alerts.filter(
+  const normalizedAlerts = alerts.map((a) => ({ ...a, severity: a.severity || "WARNING" }));
+  const deviceAlerts = device === "all"
+    ? normalizedAlerts
+    : normalizedAlerts.filter((alert) => alert.deviceId === device);
+  const visible = deviceAlerts.filter(
       (a) =>
         severity === "all" || String(a.severity).toUpperCase() === severity,
     ),
     severities = [
       ...new Set(
-        alerts.map((a) => String(a.severity || "WARNING").toUpperCase()),
+        deviceAlerts.map((a) => String(a.severity || "WARNING").toUpperCase()),
       ),
     ];
   return (
@@ -1094,7 +1084,7 @@ function Alerts({ devices }) {
               l’historique
             </p>
           </div>
-          <button className="button secondary refresh" onClick={load}>
+          <button className="button secondary refresh" onClick={onRefresh} disabled={refreshing}>
             <RefreshCw size={15} /> Actualiser
           </button>
         </div>
@@ -1133,17 +1123,17 @@ function Alerts({ devices }) {
           <div className="error-state">
             <AlertTriangle />
             {error}
-            <button className="button secondary" onClick={load}>
+            <button className="button secondary" onClick={onRefresh} disabled={refreshing}>
               Réessayer
             </button>
           </div>
         )}
-        {loading ? (
+        {loading && !deviceAlerts.length ? (
           <div className="load-state">
             <RefreshCw className="spin" />
             Chargement des alertes…
           </div>
-        ) : !error ? (
+        ) : (
           <div className="table-scroll">
             <table className="alert-table">
               <thead>
@@ -1181,41 +1171,39 @@ function Alerts({ devices }) {
                 <Bell size={28} />
                 <b>Aucune alerte trouvée</b>
                 <span>
-                  {alerts.length
+                {deviceAlerts.length
                     ? "Modifiez le filtre de gravité."
                     : "Aucune alerte dans l’historique."}
                 </span>
               </div>
             )}
           </div>
-        ) : null}
+        )}
       </section>
     </>
   );
 }
-function DataPage({ devices }) {
-  const [types, setTypes] = useState([]),
-    [type, setType] = useState(""),
+function DataPage({ devices, types }) {
+  const [type, setType] = useState(""),
     [device, setDevice] = useState("all"),
     [start, setStart] = useState(""),
     [end, setEnd] = useState(""),
     [rows, setRows] = useState([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState("");
+  const availableTypes = useMemo(
+    () => types.map((x) => (typeof x === "string" ? x : x.type || x.name)).filter(Boolean),
+    [types],
+  );
   useEffect(() => {
-    measurementsService
-      .types()
-      .then((items) => {
-        const values = items
-          .map((x) => (typeof x === "string" ? x : x.type || x.name))
-          .filter(Boolean);
-        setTypes(values);
-        setType(values[0] || "");
-      })
-      .catch((e) => setError(apiErrorMessage(e)));
-  }, []);
+    if (!type && availableTypes.length) setType(availableTypes[0]);
+  }, [availableTypes, type]);
+  const deviceIds = devices.map((d) => d.deviceId).join("\u0000");
   useEffect(() => {
-    if (!devices.length || !type) return;
+    if (!deviceIds || !type) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     if (start && end && start > end) {
@@ -1224,11 +1212,11 @@ function DataPage({ devices }) {
       setLoading(false);
       return;
     }
-    const selected =
-      device === "all" ? devices : devices.filter((d) => d.deviceId === device);
+    const allDeviceIds = deviceIds.split("\u0000").filter(Boolean);
+    const selected = device === "all" ? allDeviceIds : allDeviceIds.filter((id) => id === device);
     Promise.allSettled(
-      selected.map((d) =>
-        measurementsService.query(d.deviceId, {
+      selected.map((deviceId) =>
+        measurementsService.query(deviceId, {
           type,
           start: start ? start.replace(" ", "T") + ":00" : undefined,
           end: end ? end.replace(" ", "T") + ":59" : undefined,
@@ -1256,7 +1244,7 @@ function DataPage({ devices }) {
     return () => {
       active = false;
     };
-  }, [devices, device, type, start, end]);
+  }, [deviceIds, device, type, start, end]);
   const points = useMemo(() => {
     const grouped = new Map();
     rows.forEach((m) => {
@@ -1382,83 +1370,135 @@ function AppContent() {
     [history, setHistory] = useState([]),
     [types, setTypes] = useState([]),
     [loading, setLoading] = useState(true),
-    [error, setError] = useState(""),
+    [errors, setErrors] = useState({}),
+    [refreshing, setRefreshing] = useState(false),
     [updatedAt, setUpdatedAt] = useState(null);
-  const refreshing = useRef(false),
+  const refreshingRef = useRef(false),
+    mounted = useRef(false),
+    controller = useRef(null),
+    requestAborter = useRef(null),
     typesRequest = useRef(null),
-    lifecycle = useRef(0),
-    devicesRef = useRef(devices);
-  useEffect(() => {
-    devicesRef.current = devices;
-  }, [devices]);
-  const refreshDashboard = useCallback(async (life) => {
-    if (refreshing.current) return;
-    refreshing.current = true;
-    const errors = [];
+    typesLoaded = useRef(false),
+    typesAttempted = useRef(false),
+    loadedHistoryDevices = useRef(new Set()),
+    pendingHistoryDevices = useRef(new Set()),
+    devicesRef = useRef(devices),
+    historyRef = useRef(history),
+    errorsRef = useRef(errors);
+
+  const refreshDashboard = useCallback(async ({ retryStatic = false } = {}) => {
+    if (!mounted.current || refreshingRef.current) return false;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    const aborter = new AbortController();
+    requestAborter.current = aborter;
+    const updateError = (resource, message) => {
+      if ((errorsRef.current[resource] || "") === message) return;
+      const next = { ...errorsRef.current };
+      if (message) next[resource] = message;
+      else delete next[resource];
+      errorsRef.current = next;
+      setErrors(next);
+    };
     try {
-      const typePromise =
-        typesRequest.current ??
-        (typesRequest.current = measurementsService.types());
+      const shouldLoadTypes = !typesLoaded.current && (retryStatic || !typesAttempted.current);
+      if (shouldLoadTypes) {
+        typesAttempted.current = true;
+        typesRequest.current ??= Promise.resolve().then(() => measurementsService.types({ signal: aborter.signal }));
+      }
+      const typePromise = typesRequest.current ?? Promise.resolve(undefined);
       const [deviceResult, alertResult, typeResult] = await Promise.allSettled([
-        devicesService.list(),
-        alertsService.list(),
+        Promise.resolve().then(() => devicesService.list({ signal: aborter.signal })),
+        Promise.resolve().then(() => alertsService.list({ signal: aborter.signal })),
         typePromise,
       ]);
-      if (lifecycle.current !== life) return;
+      if (!mounted.current) return false;
       let nextDevices = devicesRef.current;
       if (deviceResult.status === "fulfilled") {
         nextDevices = deviceResult.value;
+        devicesRef.current = nextDevices;
         setDevices(nextDevices);
-      } else errors.push(`Capteurs : ${apiErrorMessage(deviceResult.reason)}`);
-      if (alertResult.status === "fulfilled") setAlerts(alertResult.value);
-      else errors.push(`Alertes : ${apiErrorMessage(alertResult.reason)}`);
-      if (typeResult.status === "fulfilled") setTypes(typeResult.value);
-      else {
-        errors.push(`Types de mesure : ${apiErrorMessage(typeResult.reason)}`);
+        const currentIds = new Set(nextDevices.map((device) => device.deviceId));
+        for (const deviceId of pendingHistoryDevices.current) {
+          if (!currentIds.has(deviceId)) pendingHistoryDevices.current.delete(deviceId);
+        }
+        for (const deviceId of currentIds) {
+          if (!loadedHistoryDevices.current.has(deviceId)) pendingHistoryDevices.current.add(deviceId);
+        }
+        updateError("devices", "");
+      } else updateError("devices", `Capteurs : ${apiErrorMessage(deviceResult.reason)}`);
+      if (alertResult.status === "fulfilled") {
+        setAlerts(alertResult.value);
+        updateError("alerts", "");
+      } else updateError("alerts", `Alertes : ${apiErrorMessage(alertResult.reason)}`);
+      if (typeResult.status === "fulfilled" && typesRequest.current) {
+        if (Array.isArray(typeResult.value)) {
+          setTypes(typeResult.value);
+          typesLoaded.current = true;
+        }
         typesRequest.current = null;
+        updateError("types", "");
+      } else if (typeResult.status === "rejected") {
+        typesRequest.current = null;
+        updateError("types", `Types de mesure : ${apiErrorMessage(typeResult.reason)}`);
       }
+
+      let historyFailed = false;
       if (deviceResult.status === "fulfilled") {
+        const deviceIds = [...pendingHistoryDevices.current];
         const results = await Promise.allSettled(
-          nextDevices.map((device) =>
-            measurementsService.byDevice(device.deviceId),
+          deviceIds.map((deviceId) =>
+            Promise.resolve().then(() => measurementsService.byDevice(deviceId, { signal: aborter.signal })),
           ),
         );
-        if (lifecycle.current !== life) return;
-        const failed = results.filter((result) => result.status === "rejected");
-        setHistory(
-          results
-            .flatMap((result) =>
-              result.status === "fulfilled" ? result.value : [],
-            )
-            .sort((a, b) =>
-              (a.measuredAt || a.timestamp || "").localeCompare(
-                b.measuredAt || b.timestamp || "",
-              ),
-            ),
-        );
-        if (failed.length)
-          errors.push(
-            `${failed.length} historique(s) de mesure indisponible(s).`,
-          );
+        if (!mounted.current) return false;
+        for (let index = 0; index < results.length; index += 1) {
+          const result = results[index];
+          const deviceId = deviceIds[index];
+          if (result.status === "fulfilled") {
+            historyRef.current = mergeMeasurements(historyRef.current, result.value);
+            loadedHistoryDevices.current.add(deviceId);
+            pendingHistoryDevices.current.delete(deviceId);
+          } else historyFailed = true;
+        }
       }
-      setError(errors.join(" "));
-      setUpdatedAt(new Date().toISOString());
+      if (!mounted.current) return false;
+      if (deviceResult.status === "fulfilled") {
+        historyRef.current = mergeMeasurements(historyRef.current, latestMeasurements(nextDevices));
+        setHistory(historyRef.current);
+        updateError(
+          "history",
+          historyFailed ? "Certains historiques de mesure sont indisponibles." : "",
+        );
+      }
+      if (deviceResult.status === "fulfilled" && alertResult.status === "fulfilled") {
+        setUpdatedAt(new Date().toISOString());
+      }
+      return deviceResult.status === "fulfilled" && alertResult.status === "fulfilled";
     } finally {
-      refreshing.current = false;
-      if (lifecycle.current === life) setLoading(false);
+      refreshingRef.current = false;
+      if (requestAborter.current === aborter) requestAborter.current = null;
+      if (mounted.current) {
+        setRefreshing(false);
+        setLoading(false);
+      }
     }
   }, []);
   useEffect(() => {
-    const life = ++lifecycle.current;
-    const initialTimer = setTimeout(() => refreshDashboard(life), 0);
-    const timer = setInterval(() => refreshDashboard(life), 10000);
+    mounted.current = true;
+    const polling = createAutoRefreshController({ refresh: refreshDashboard });
+    controller.current = polling;
+    const startupTimer = setTimeout(() => polling.start(), 0);
     return () => {
-      clearTimeout(initialTimer);
-      clearInterval(timer);
-      lifecycle.current = life + 1;
+      mounted.current = false;
+      clearTimeout(startupTimer);
+      requestAborter.current?.abort();
+      polling.stop();
+      if (controller.current === polling) controller.current = null;
     };
   }, [refreshDashboard]);
-  const reload = () => refreshDashboard(lifecycle.current);
+  const reload = useCallback(() => controller.current?.refreshNow({ retryStatic: true }), []);
+  const error = Object.values(errors).filter(Boolean).join(" ");
   return (
     <Layout alertCount={alerts.length}>
       <Routes>
@@ -1473,6 +1513,7 @@ function AppContent() {
               loading={loading}
               error={error}
               onRefresh={reload}
+              refreshing={refreshing}
               updatedAt={updatedAt}
             />
           }
@@ -1488,6 +1529,7 @@ function AppContent() {
               loading={loading}
               error={error}
               onRefresh={reload}
+              refreshing={refreshing}
               updatedAt={updatedAt}
             />
           }
@@ -1509,13 +1551,13 @@ function AppContent() {
                 </button>
               </div>
             ) : (
-              <Sensors devices={devices} reload={reload} />
+              <Sensors devices={devices} reload={reload} error={[errors.devices, errors.history].filter(Boolean).join(" ")} refreshing={refreshing} />
             )
           }
         />
         <Route path="/appareils" element={<Devices devices={devices} />} />
-        <Route path="/alertes" element={<Alerts devices={devices} />} />
-        <Route path="/donnees" element={<DataPage devices={devices} />} />
+        <Route path="/alertes" element={<Alerts devices={devices} alerts={alerts} error={errors.alerts} loading={loading} refreshing={refreshing} onRefresh={reload} />} />
+        <Route path="/donnees" element={<DataPage devices={devices} types={types} />} />
         <Route path="/utilisateurs" element={isAdmin(session) ? <NotFound /> : <Navigate to="/dashboard" replace />} />
         <Route path="*" element={<NotFound />} />
       </Routes>

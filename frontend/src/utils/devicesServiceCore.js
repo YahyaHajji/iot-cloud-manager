@@ -14,7 +14,7 @@ export function createDevicesService({ mode = 'mock', api, seed = [] }) {
   })
   return {
     mode,
-    async list() { return mode === 'api' ? (await api.get(path)).data.map(adaptDevice) : memory.map(copy) },
+    async list({ signal } = {}) { return mode === 'api' ? (await api.get(path, { signal })).data.map(adaptDevice) : memory.map(copy) },
     async create(data) {
       const body = adaptDevicePayload(data)
       if (mode === 'api') return adaptDevice((await api.post(path, body)).data)
