@@ -54,8 +54,8 @@ export default function Login() {
         </button>
         {dataMode === "mock" && (
           <small>
-            Mode démo : utilisez un nom d’utilisateur et un mot de passe de
-            votre choix.
+            Mode démo : choisissez admin ou user comme nom d’utilisateur et
+            un mot de passe de votre choix.
           </small>
         )}
       </form>
