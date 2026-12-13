@@ -46,6 +46,8 @@ export function createDevicesService({ mode = 'mock', api, seed = [] }) {
 
 export function apiErrorMessage(error) {
   const status = error.response?.status ?? error.status
+  if (status === 403) return 'Action réservée à l’administrateur'
+  if (error.userMessage) return error.userMessage
   const server = error.response?.data?.message ?? error.response?.data?.error
   if (server) return server
   return ({ 400: 'Les données envoyées sont invalides.', 401: 'Authentification requise par le serveur.', 403: 'Vous n’avez pas accès à cette opération.', 404: 'Capteur introuvable sur le serveur.', 409: 'Un capteur avec cet identifiant existe déjà.', 500: 'Erreur interne du serveur.' }[status] ?? (error.code === 'ECONNABORTED' ? 'Le serveur met trop de temps à répondre. Vérifiez la connexion au backend.' : error.message || 'Impossible de joindre le backend. Vérifiez que Spring Boot est démarré.'))

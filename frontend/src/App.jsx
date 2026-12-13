@@ -4,7 +4,7 @@ import {BrowserRouter, NavLink,Route, Routes,useLocation, Navigate,} from "react
 import { Activity,AlertTriangle, BarChart3, Bell, ChevronLeft, ChevronRight,CircleHelp,Cloud,Database,Edit2,LayoutDashboard,MapPin, Menu,Plus, RefreshCw, Search,Server,SlidersHorizontal,Wifi,WifiOff,X,} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,Cell,Pie,PieChart,ResponsiveContainer,Tooltip,XAxis,YAxis, } from "recharts";
 import { devicesService, measurementsService, alertsService, apiErrorMessage, } from "./servicesLayer";
-import { useSession, clearSession } from "./auth";
+import { useSession, clearSession, isAdmin, requireAdmin } from "./auth";
 import Login from "./Login";
 import { validateSensor } from "./utils/sensorValidation";
 import "./App.css";
@@ -55,7 +55,7 @@ function Layout({ children, alertCount }) {
           <a className="nav-link help"> <CircleHelp size={18} /> Centre d’aide </a>
           <div className="user">
             <div className="avatar"> {(session?.username || "U").slice(0, 2).toUpperCase()} </div>
-            <div> {session?.username} <small>{session?.role}</small></div>
+            <div> {session?.username} <small>{session?.role === "ADMIN" ? "Administrateur" : session?.role === "USER" ? "Lecture seule" : "Accès limité"}</small></div>
             <button
               className="more"
               onClick={() => {
@@ -703,6 +703,8 @@ function SensorForm({ initial, onClose, onSave, devices }) {
   );
 }
 function Sensors({ devices, reload }) {
+  const session = useSession();
+  const canManage = isAdmin(session);
   const [query, setQuery] = useState(""),
     [status, setStatus] = useState("all"),
     [place, setPlace] = useState("all"),
@@ -723,6 +725,7 @@ function Sensors({ devices, reload }) {
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const visible = filtered.slice((page - 1) * pageSize, page * pageSize);
   const save = async (form) => {
+    requireAdmin(session);
     if (editing) await devicesService.update(editing.id, form);
     else await devicesService.create(form);
     await reload();
@@ -737,11 +740,11 @@ function Sensors({ devices, reload }) {
         eyebrow="GESTION DU PARC"
         title="Capteurs"
         description="Gérez vos capteurs et suivez leur état de connexion."
-        action={
+        action={canManage && (
           <button className="button primary" onClick={() => setAdding(true)}>
             <Plus size={17} /> Ajouter un capteur
           </button>
-        }
+        )}
       />
       {notice && <div className="success-banner">{notice}</div>}
       <section className="card inventory">
@@ -860,16 +863,18 @@ function Sensors({ devices, reload }) {
                     </td>
                     <td className="date-cell">{stamp(d.lastSeenAt)}</td>
                     <td>
+                      {canManage && <>
                       <button
                         className="edit-button"
                         aria-label={`Modifier ${d.name}`}
-                        onClick={() => setEditing(d)}
+                        onClick={() => { requireAdmin(session); setEditing(d); }}
                       >
                         <Edit2 size={16} />
                       </button>
                       <button
                         className="edit-button"
                         onClick={async () => {
+                          try { requireAdmin(session); } catch (e) { setNotice(apiErrorMessage(e)); return; }
                           try {
                             await devicesService.setEnabled(d.id, !d.enabled);
                             await reload();
@@ -884,6 +889,7 @@ function Sensors({ devices, reload }) {
                         className="edit-button"
                         aria-label={`Supprimer ${d.name}`}
                         onClick={async () => {
+                          try { requireAdmin(session); } catch (e) { setNotice(apiErrorMessage(e)); return; }
                           if (window.confirm(`Supprimer ${d.name} ?`)) {
                             try {
                               await devicesService.remove(d.id);
@@ -896,6 +902,7 @@ function Sensors({ devices, reload }) {
                       >
                         Supprimer
                       </button>
+                      </>}
                     </td>
                   </tr>
                 );
@@ -936,7 +943,7 @@ function Sensors({ devices, reload }) {
           </div>
         </div>
       </section>
-      {(adding || editing) && (
+      {canManage && (adding || editing) && (
         <SensorForm
           initial={editing}
           devices={devices}
@@ -1369,6 +1376,7 @@ function NotFound() {
   );
 }
 function AppContent() {
+  const session = useSession();
   const [devices, setDevices] = useState([]),
     [alerts, setAlerts] = useState([]),
     [history, setHistory] = useState([]),
@@ -1508,6 +1516,7 @@ function AppContent() {
         <Route path="/appareils" element={<Devices devices={devices} />} />
         <Route path="/alertes" element={<Alerts devices={devices} />} />
         <Route path="/donnees" element={<DataPage devices={devices} />} />
+        <Route path="/utilisateurs" element={isAdmin(session) ? <NotFound /> : <Navigate to="/dashboard" replace />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
     </Layout>
