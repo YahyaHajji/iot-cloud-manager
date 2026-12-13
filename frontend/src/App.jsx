@@ -1274,40 +1274,22 @@ function DataPage({ devices }) {
         <div className="filters data-filters">
           <label>
             Measurement type
-            <select value={type} onChange={(e) => setType(e.target.value)}>
-              {types.map((t) => (
-                <option key={t} value={t}>
-                  {labels[t] || t}
-                </option>
-              ))}
+            <select value={type} onChange={(e) => setType(e.target.value)}> {types.map((t) => (
+              <option key={t} value={t}> {labels[t] || t}</option> ))}
             </select>
           </label>
           <label>
             Device
             <select value={device} onChange={(e) => setDevice(e.target.value)}>
               <option value="all">All devices</option>
-              {devices.map((d) => (
-                <option key={d.deviceId} value={d.deviceId}>
-                  {d.name}
-                </option>
-              ))}
+              {devices.map((d) => ( <option key={d.deviceId} value={d.deviceId}> {d.name} </option> ))}
             </select>
           </label>
-          <label>
-            Start
-            <input
-              type="datetime-local"
-              value={start}
-              onChange={(e) => setStart(e.target.value)}
-            />
+          <label> Start
+            <input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
           </label>
-          <label>
-            End
-            <input
-              type="datetime-local"
-              value={end}
-              onChange={(e) => setEnd(e.target.value)}
-            />
+          <label> End
+            <input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
           </label>
         </div>
         {error && <div className="form-error">{error}</div>}
