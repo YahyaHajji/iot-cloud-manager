@@ -1,0 +1,15 @@
+services:
+  backend:
+    environment:
+      MQTT_URL: tcp://mosquitto:1883
+      MQTT_CLIENT_ID: iot-backend-local
+
+  simulator:
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      MQTT_TLS: "false"
+
+networks:
+  default:
+    internal: true

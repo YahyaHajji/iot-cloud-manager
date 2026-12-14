@@ -31,28 +31,28 @@ const mockAlertRows = mockAlerts.map(alert => ({
 
 export const alertsService = {
   mode,
-  async list() {
+  async list({ signal } = {}) {
     if (mode === "mock") return mockAlertRows;
-    const { data } = await api.get('/api/alerts');
+    const { data } = await api.get('/api/alerts', { signal });
     return Array.isArray(data) ? data : data.content ?? data.alerts ?? [];
   },
-  async byDevice(deviceId) {
+  async byDevice(deviceId, { signal } = {}) {
     if (mode === "mock") return mockAlertRows.filter(alert => alert.deviceId === deviceId);
-    const { data } = await api.get(`/api/alerts/device/${encodeURIComponent(deviceId)}`);
+    const { data } = await api.get(`/api/alerts/device/${encodeURIComponent(deviceId)}`, { signal });
     return Array.isArray(data) ? data : data.content ?? data.alerts ?? [];
   },
 };
 
 export const measurementsService = {
   mode,
-  async types() {
+  async types({ signal } = {}) {
     if (mode === "mock") return Object.entries(measurementCatalog).map(([type, values]) => ({
       type, unit: values.unit, minValue: values.min, maxValue: values.max, enabled: true,
     }));
-    const { data } = await api.get('/api/measurement-types');
+    const { data } = await api.get('/api/measurement-types', { signal });
     return Array.isArray(data) ? data : data.content ?? data.types ?? [];
   },
-  async byDevice(deviceId) {
+  async byDevice(deviceId, { signal } = {}) {
     if (mode === "mock") return mockMeasurements.flatMap((row, rowIndex) => row.deviceId === deviceId ? row.measurements.map((measurement, index) => ({
       id: rowIndex * 10 + index + 1,
       messageId: row.messageId,
@@ -63,7 +63,7 @@ export const measurementsService = {
       measuredAt: row.timestamp,
       receivedAt: row.timestamp,
     })) : []).sort((a, b) => a.measuredAt.localeCompare(b.measuredAt));
-    const { data } = await api.get(`/api/measurements/device/${encodeURIComponent(deviceId)}`);
+    const { data } = await api.get(`/api/measurements/device/${encodeURIComponent(deviceId)}`, { signal });
     return Array.isArray(data) ? data : data.content ?? data.measurements ?? [];
   },
   async query(deviceId, { type, start, end } = {}) {
