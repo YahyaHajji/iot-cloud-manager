@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {BrowserRouter, NavLink,Route, Routes,useLocation, Navigate,} from "react-router-dom";
-import { Activity,AlertTriangle, BarChart3, Bell, ChevronLeft, ChevronRight,CircleHelp,Cloud,Database,Edit2,LayoutDashboard,MapPin, Menu,Plus, RefreshCw, Search,Server,SlidersHorizontal,Wifi,WifiOff,X,} from "lucide-react";
+import { Activity,AlertTriangle, BarChart3, Bell, ChevronLeft, ChevronRight,CircleHelp,Cloud,Database,Edit2,LayoutDashboard,MapPin, Menu,Plus, RefreshCw, Search,Server,SlidersHorizontal,Users,Wifi,WifiOff,X,} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,Cell,Pie,PieChart,ReferenceDot,ResponsiveContainer,Tooltip,XAxis,YAxis, } from "recharts";
 import { devicesService, measurementsService, alertsService, apiErrorMessage, } from "./servicesLayer";
 import { createAutoRefreshController } from "./utils/autoRefreshController";
@@ -11,6 +11,8 @@ import Login from "./Login";
 import { validateSensor } from "./utils/sensorValidation";
 import AlertThresholds from "./components/AlertThresholds";
 import "./App.css";
+
+const UsersPage = lazy(() => import("./pages/UsersPage"));
 
 const labels = {
   temperature: "Température", 
@@ -62,7 +64,8 @@ function Layout({ children, alertCount }) {
   const loc = useLocation(),
     [open, setOpen] = useState(false),
     session = useSession();
-  const active = nav.find((n) => n[0] === loc.pathname);
+  const visibleNav = isAdmin(session) ? [...nav, ["/utilisateurs", "Utilisateurs", Users]] : nav;
+  const active = visibleNav.find((n) => n[0] === loc.pathname);
   return (
     <div className="shell">
       <aside className={`sidebar ${open ? "sidebar-open" : ""}`}>
@@ -73,7 +76,7 @@ function Layout({ children, alertCount }) {
         </div>
         <div className="workspace-label">ESPACE DE TRAVAIL</div>
         <nav>
-          {nav.map(([to, title, Icon]) => (
+          {visibleNav.map(([to, title, Icon]) => (
             <NavLink key={to} to={to} onClick={() => setOpen(false)} className={({ isActive }) => `nav-link ${isActive ? "selected" : ""}`}>
               <Icon size={18}/> <span>{title}</span> {title === "Alertes" && <b className="nav-count">{alertCount}</b>}
             </NavLink>
@@ -1589,7 +1592,7 @@ function AppContent() {
         <Route path="/appareils" element={<Devices devices={devices} />} />
         <Route path="/alertes" element={<Alerts devices={devices} alerts={alerts} error={errors.alerts} loading={loading} refreshing={refreshing} onRefresh={reload} session={session} types={types} typesError={errors.types} />} />
         <Route path="/donnees" element={<DataPage devices={devices} types={types} alerts={alerts} typesError={errors.types} typesLoading={loading && !types.length} onRetryTypes={reload} />} />
-        <Route path="/utilisateurs" element={isAdmin(session) ? <NotFound /> : <Navigate to="/dashboard" replace />} />
+        <Route path="/utilisateurs" element={isAdmin(session) ? <Suspense fallback={<div className="load-state"><RefreshCw className="spin" />Chargement de la gestion des utilisateurs…</div>}><UsersPage session={session} /></Suspense> : <Navigate to="/dashboard" replace />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
     </Layout>

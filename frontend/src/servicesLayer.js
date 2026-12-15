@@ -1,5 +1,5 @@
 import axios from "axios";
-import { mockDevices, mockMeasurements, mockAlerts, mockThresholds, measurementCatalog } from "./data/mockData";
+import { mockDevices, mockMeasurements, mockAlerts, mockThresholds, mockUsers, measurementCatalog } from "./data/mockData";
 import {
   createDevicesService,
   apiErrorMessage,
@@ -18,6 +18,50 @@ export const devicesService = createDevicesService({
   mode: dataMode, api, seed: mockDevices,
 });
 const mode = dataMode;
+
+let mockUserRows = mockUsers.map(user => ({ ...user }));
+let nextMockUserId = Math.max(0, ...mockUserRows.map(user => user.id)) + 1;
+const copyUser = user => ({ id: user.id, username: user.username, role: user.role, enabled: user.enabled, createdAt: user.createdAt });
+const findMockUser = id => {
+  const user = mockUserRows.find(row => String(row.id) === String(id));
+  if (!user) throw Object.assign(new Error('Utilisateur introuvable.'), { status: 404 });
+  return user;
+};
+const protectLastMockAdmin = user => {
+  if (user.role === 'ADMIN' && user.enabled && mockUserRows.filter(row => row.id !== user.id && row.role === 'ADMIN' && row.enabled).length === 0) {
+    throw Object.assign(new Error('Impossible de retirer le dernier administrateur actif.'), { status: 400 });
+  }
+};
+export const usersService = {
+  mode,
+  async list({ signal } = {}) {
+    if (mode === 'mock') return mockUserRows.map(copyUser);
+    const { data } = await api.get('/api/users', { signal });
+    return (Array.isArray(data) ? data : data.content ?? []).map(copyUser);
+  },
+  async create({ username, password, role }) {
+    const payload = { username, password, role };
+    if (mode === 'api') return copyUser((await api.post('/api/users', payload)).data);
+    const normalizedUsername = username.trim().toLowerCase();
+    if (mockUserRows.some(user => user.username.toLowerCase() === normalizedUsername)) throw Object.assign(new Error('Nom déjà utilisé'), { status: 409 });
+    const user = { id: nextMockUserId++, username: normalizedUsername, role, enabled: true, createdAt: new Date().toISOString() };
+    mockUserRows = [...mockUserRows, user];
+    return copyUser(user);
+  },
+  async setRole(id, role) {
+    if (mode === 'api') return copyUser((await api.patch(`/api/users/${encodeURIComponent(id)}/role`, { role })).data);
+    const user = findMockUser(id); if (role !== 'ADMIN') protectLastMockAdmin(user); user.role = role; return copyUser(user);
+  },
+  async setEnabled(id, enabled) {
+    if (mode === 'api') return copyUser((await api.patch(`/api/users/${encodeURIComponent(id)}/enabled`, { enabled })).data);
+    const user = findMockUser(id); if (!enabled) protectLastMockAdmin(user); user.enabled = enabled; return copyUser(user);
+  },
+  async remove(id) {
+    if (mode === 'api') { await api.delete(`/api/users/${encodeURIComponent(id)}`); return; }
+    const user = findMockUser(id); protectLastMockAdmin(user);
+    mockUserRows = mockUserRows.filter(user => String(user.id) !== String(id));
+  },
+};
 
 const mockAlertRows = mockAlerts.map(alert => ({
   id: alert.id,
