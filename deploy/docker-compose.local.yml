@@ -3,6 +3,11 @@ services:
     environment:
       MQTT_URL: tcp://mosquitto:1883
       MQTT_CLIENT_ID: iot-backend-local
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - default
+      - host-access
 
   simulator:
     environment:
@@ -13,3 +18,6 @@ services:
 networks:
   default:
     internal: true
+
+  host-access:
+    driver: bridge

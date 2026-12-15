@@ -55,3 +55,8 @@ export const mockAlerts=[
  {id:3,deviceId:'sensor-room-05',type:'temperature',value:34,unit:'°C',severity:'WARNING',triggeredAt:new Date(Date.now()-60*60000).toISOString()},
  {id:4,deviceId:'sensor-greenhouse-02',type:'humidity',value:36,unit:'%',severity:'WARNING',triggeredAt:new Date(Date.now()-120*60000).toISOString()},
 ]
+export const mockThresholds = [
+  { id: 1, deviceId: 'sensor-room-01', deviceName: 'Salle serveur', type: 'temperature', minThreshold: 10, maxThreshold: 27, enabled: true },
+  { id: 2, deviceId: 'sensor-room-01', deviceName: 'Salle serveur', type: 'humidity', minThreshold: null, maxThreshold: 80, enabled: true },
+  { id: 3, deviceId: 'sensor-co2-01', deviceName: 'Laboratoire', type: 'co2', minThreshold: null, maxThreshold: 1500, enabled: true },
+]

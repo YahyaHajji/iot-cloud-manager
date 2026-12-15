@@ -8,6 +8,7 @@ import { createAutoRefreshController } from "./utils/autoRefreshController";
 import { useSession, clearSession, isAdmin, requireAdmin } from "./auth";
 import Login from "./Login";
 import { validateSensor } from "./utils/sensorValidation";
+import AlertThresholds from "./components/AlertThresholds";
 import "./App.css";
 
 const labels = {
@@ -1052,9 +1053,11 @@ function Devices({ devices }) {
     </>
   );
 }
-function Alerts({ devices, alerts, error, loading, refreshing, onRefresh }) {
+function Alerts({ devices, alerts, error, loading, refreshing, onRefresh, session, types, typesError }) {
   const [device, setDevice] = useState("all"),
-    [severity, setSeverity] = useState("all");
+    [severity, setSeverity] = useState("all"),
+    [tab, setTab] = useState("history");
+  const admin = isAdmin(session);
   const normalizedAlerts = alerts.map((a) => ({ ...a, severity: a.severity || "WARNING" }));
   const deviceAlerts = device === "all"
     ? normalizedAlerts
@@ -1075,7 +1078,11 @@ function Alerts({ devices, alerts, error, loading, refreshing, onRefresh }) {
         title="Alertes"
         description="Consultez les alertes déclenchées par les mesures des capteurs."
       />
-      <section className="card inventory">
+      {admin && <div className="alert-tabs" role="tablist" aria-label="Sections des alertes">
+        <button role="tab" aria-selected={tab === "history"} className={tab === "history" ? "selected" : ""} onClick={() => setTab("history")}>Historique</button>
+        <button role="tab" aria-selected={tab === "thresholds"} className={tab === "thresholds" ? "selected" : ""} onClick={() => setTab("thresholds")}>Seuils d’alerte</button>
+      </div>}
+      {admin && tab === "thresholds" ? <AlertThresholds devices={devices} types={types} typesError={typesError} onRetryTypes={onRefresh} /> : <section className="card inventory">
         <div className="inventory-head">
           <div>
             <h2>Historique des alertes</h2>
@@ -1180,6 +1187,7 @@ function Alerts({ devices, alerts, error, loading, refreshing, onRefresh }) {
           </div>
         )}
       </section>
+      }
     </>
   );
 }
@@ -1556,7 +1564,7 @@ function AppContent() {
           }
         />
         <Route path="/appareils" element={<Devices devices={devices} />} />
-        <Route path="/alertes" element={<Alerts devices={devices} alerts={alerts} error={errors.alerts} loading={loading} refreshing={refreshing} onRefresh={reload} />} />
+        <Route path="/alertes" element={<Alerts devices={devices} alerts={alerts} error={errors.alerts} loading={loading} refreshing={refreshing} onRefresh={reload} session={session} types={types} typesError={errors.types} />} />
         <Route path="/donnees" element={<DataPage devices={devices} types={types} />} />
         <Route path="/utilisateurs" element={isAdmin(session) ? <NotFound /> : <Navigate to="/dashboard" replace />} />
         <Route path="*" element={<NotFound />} />

@@ -1,5 +1,5 @@
 import axios from "axios";
-import { mockDevices, mockMeasurements, mockAlerts, measurementCatalog } from "./data/mockData";
+import { mockDevices, mockMeasurements, mockAlerts, mockThresholds, measurementCatalog } from "./data/mockData";
 import {
   createDevicesService,
   apiErrorMessage,
@@ -40,6 +40,43 @@ export const alertsService = {
     if (mode === "mock") return mockAlertRows.filter(alert => alert.deviceId === deviceId);
     const { data } = await api.get(`/api/alerts/device/${encodeURIComponent(deviceId)}`, { signal });
     return Array.isArray(data) ? data : data.content ?? data.alerts ?? [];
+  },
+};
+
+export const thresholdsService = {
+  mode,
+  async list(deviceId, { signal } = {}) {
+    if (mode === "mock") return mockThresholds.filter(row => row.deviceId === deviceId).map(row => ({ ...row }));
+    const { data } = await api.get(`/api/alerts/thresholds/${encodeURIComponent(deviceId)}`, { signal });
+    return Array.isArray(data) ? data : data.content ?? data.thresholds ?? [];
+  },
+  async create(payload) {
+    if (mode === "mock") {
+      const row = { ...payload, id: Math.max(0, ...mockThresholds.map(item => item.id)) + 1, deviceName: mockDevices.find(device => device.deviceId === payload.deviceId)?.name ?? payload.deviceId };
+      mockThresholds.push(row);
+      return { ...row };
+    }
+    const { data } = await api.post('/api/alerts/thresholds', payload);
+    return data;
+  },
+  async update(id, payload) {
+    if (mode === "mock") {
+      const index = mockThresholds.findIndex(row => row.id === id);
+      if (index < 0) throw Object.assign(new Error('Seuil introuvable'), { status: 404 });
+      mockThresholds[index] = { ...mockThresholds[index], ...payload };
+      return { ...mockThresholds[index] };
+    }
+    const { data } = await api.put(`/api/alerts/thresholds/${encodeURIComponent(id)}`, payload);
+    return data;
+  },
+  async remove(id) {
+    if (mode === "mock") {
+      const index = mockThresholds.findIndex(row => row.id === id);
+      if (index < 0) throw Object.assign(new Error('Seuil introuvable'), { status: 404 });
+      mockThresholds.splice(index, 1);
+      return;
+    }
+    await api.delete(`/api/alerts/thresholds/${encodeURIComponent(id)}`);
   },
 };
 

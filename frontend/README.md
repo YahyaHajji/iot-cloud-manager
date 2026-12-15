@@ -38,9 +38,9 @@ src/
 └── assets/                         # Images et ressources statiques
 ```
 
-Les pages `Dashboard`, `Sensors`, `Devices`, `Alerts` et `DataPage`, ainsi que les composants `Layout`, `Badge` et `SensorForm`, sont définis dans `App.jsx`. Les composants consomment les services ; ils n’importent pas directement `mockData.js`.
+Les pages `Dashboard`, `Sensors`, `Devices`, `Alerts` et `DataPage`, ainsi que les composants `Layout`, `Badge` et `SensorForm`, sont définis dans `App.jsx`. Le gestionnaire `AlertThresholds` est séparé dans `src/components/`. Les composants consomment les services ; ils n’importent pas directement `mockData.js`.
 
-`servicesLayer.js` choisit `api` ou `mock` à partir de `VITE_DATA_MODE`. En mode API, les services utilisent la même instance Axios. En mode mock, ils retournent les structures correspondant aux DTO consommés par l’interface et stockent les modifications de capteurs en mémoire.
+`servicesLayer.js` choisit `api` ou `mock` à partir de `VITE_DATA_MODE`. En mode API, les services utilisent la même instance Axios. En mode mock, ils retournent les structures correspondant aux DTO consommés par l’interface et gardent les modifications CRUD de capteurs et seuils en mémoire.
 
 `auth.js` conserve séparément les sessions API et démonstration. En mode API, l’intercepteur ajoute `Authorization: Bearer …` aux appels authentifiés et traite les réponses HTTP 401. En mode mock, l’intercepteur JWT n’est pas installé.
 
@@ -179,16 +179,43 @@ npm run build
 | Commande | Résultat de cette validation |
 | --- | --- |
 | `npm run lint` | Réussi, aucune erreur ESLint. |
-| `npm run test` | Réussi : **7 tests, 7 réussis, 0 échec**. Deux tests chargent les services avec Vite et un adaptateur Axios simulé ; les autres couvrent validation et services capteurs. |
-| `npm run build` | Réussi en mode API par défaut. Bundle JS : environ **750,53 kB** (226,67 kB gzip). Vite avertit que des chunks minifiés dépassent 500 kB. |
+| `npm run test` | Réussi : **17 tests, 17 réussis, 0 échec**. Comprend le polling H2, les permissions, validation, routes/payloads de seuils et CRUD Mock sans requête réelle. |
+| `npm run build` | Réussi en mode API par défaut. Bundle JS : **762,64 kB** (229,75 kB gzip). Vite avertit que le chunk minifié dépasse 500 kB. |
+
+Les commandes de validation ont été exécutées dans une copie temporaire du frontend contenant le même `package.json`, lockfile, sources, tests et configuration. `npm ci` dans le worktree d’origine ne peut pas remplacer son binaire Rolldown car un processus Node déjà actif le charge ; l’installation `npm ci --offline` dans la copie temporaire a réussi (211 paquets, 0 vulnérabilité), puis lint, tests et build ont réussi sur cette copie. Aucun `.env`, `node_modules` ou `dist` du worktree n’a été copié.
 
 Ces tests automatisés ne sont pas des tests fonctionnels avec le Backend réel. Aucun test manuel connecté à Spring Boot/PostgreSQL, aucun échange MQTT complet et aucun test end-to-end navigateur ne sont déclarés comme exécutés pour cette validation.
 
 ## 9. Limitations connues
 
 - **Taille du bundle :** Vite émet toujours un avertissement pour les chunks JavaScript supérieurs à 500 kB ; la compilation reste réussie.
-- **Seuils d’alerte :** les routes Backend de configuration existent, mais aucune interface Frontend de gestion des seuils n’est implémentée.
+- **Seuils d’alerte :** la gestion frontend ADMIN et les opérations API/mock sont implémentées dans H3 ; les opérations sur un Backend réel restent à valider fonctionnellement.
 - **Validation réelle :** les tests Axios simulés et les builds passent, mais l’authentification avec un vrai compte, les opérations contre le Backend, PostgreSQL et le flux MQTT complet n’ont pas été vérifiés ici.
 - **Tests navigateur :** le projet n’inclut pas de suite end-to-end React/browser ; les états visuels, redirections et interactions décrits dans les scénarios restent à valider manuellement.
 - **Persistance mock :** les opérations CRUD sont en mémoire et ne survivent pas au rechargement de la page.
 - **Périodes API :** le contrôleur Backend exige `start` et `end` pour la route `/period` ; une recherche avec une seule borne n’a pas été validée et peut être rejetée.
+# H3 — Gestion des seuils d’alerte (F9)
+
+L’onglet **Seuils d’alerte** est visible uniquement pour ADMIN. Il utilise `GET /api/alerts/thresholds/{deviceId}`, `POST /api/alerts/thresholds`, `PUT /api/alerts/thresholds/{id}` et `DELETE /api/alerts/thresholds/{id}`. Le catalogue des types et unités vient de `GET /api/measurement-types`. Le backend accepte des bornes `Double` nullables, exige au moins une borne et impose `min < max` lorsque les deux sont renseignées. Les types/unités configurés sont temperature (°C), humidity (%), pressure (hPa), co2 (ppm), water_volume (L) et presence (bool).
+
+## Procédure manuelle T8
+
+1. Depuis la racine du dépôt, démarrer les services locaux requis (sans lancer le conteneur simulator si l’on lance le simulateur directement) : `docker compose up -d postgres mosquitto backend`.
+2. Dans un terminal PowerShell séparé, démarrer le simulateur local. Remplacer `LOCAL_MQTT_PASSWORD` par le mot de passe local déjà créé pour `sensor-room-01` dans Mosquitto :
+
+   ```powershell
+   $env:MQTT_HOST = 'localhost'
+   $env:MQTT_PORT = '1883'
+   $env:MQTT_TLS = 'false'
+   $env:SIMULATOR_SENSORS = '[{"deviceId":"sensor-room-01","intervalSec":5,"password":"LOCAL_MQTT_PASSWORD","types":["temperature","humidity"]}]'
+   $env:ANOMALY_EVERY_N = '5'
+   python -m pip install -r simulator/requirements.txt
+   python simulator/simulateur.py
+   ```
+
+3. Dans `frontend/`, lancer Vite en mode API (`$env:VITE_DATA_MODE = 'api'; npm run dev`), se connecter avec un compte ADMIN et ouvrir **Alertes → Seuils d’alerte**.
+4. Choisir `sensor-room-01`, ajouter le type `temperature`, laisser le minimum vide, saisir `27` comme maximum et laisser le seuil activé.
+5. Vérifier dans la liste le seuil maximum `27 °C`, activé. Laisser le simulateur publier ses mesures locales jusqu’à la mesure anormale attendue de `45 °C`.
+6. Revenir à **Historique** : l’alerte produite doit apparaître au prochain rafraîchissement H2 (intervalle de 5 secondes, environ en conditions normales).
+
+Les tests automatisés couvrent le validateur, le payload et les services mock/API. Le scénario T8 n’est pas déclaré exécuté tant qu’il n’a pas été lancé contre l’infrastructure locale.
