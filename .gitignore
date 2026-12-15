@@ -5,9 +5,12 @@ deploy/mosquitto/passwordfile
 *.pem
 *.key
 
+.agents
+
 # deploy
 deploy/backups/backup-before-seed.sql
 deploy/database-schema.sql
+
 # Python
 __pycache__/
 .venv/
