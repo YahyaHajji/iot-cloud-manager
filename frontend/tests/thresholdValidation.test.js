@@ -14,7 +14,7 @@ test('threshold validation handles optional bounds, ordering and numeric values'
   assert.equal(validateThresholdForm({ ...valid, minThreshold: '0', maxThreshold: '' }, types), '');
   assert.equal(validateThresholdForm({ ...valid, minThreshold: '   ', maxThreshold: '' }, types), 'Définissez au moins un seuil minimum ou maximum.');
   assert.equal(validateThresholdForm({ ...valid, minThreshold: '-2.5' }, types), '');
-  assert.match(validateThresholdForm({ ...valid, minThreshold: 'NaN' }, types), /nombre valide/);
+  assert.match(validateThresholdForm({ ...valid, minThreshold: 'NaN' }, types), /valeur numérique finie/);
   assert.match(validateThresholdForm({ ...valid, type: '' }, types), /type de mesure/);
   assert.match(validateThresholdForm({ ...valid, deviceId: '' }, types), /capteur/);
 });

@@ -2,9 +2,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {BrowserRouter, NavLink,Route, Routes,useLocation, Navigate,} from "react-router-dom";
 import { Activity,AlertTriangle, BarChart3, Bell, ChevronLeft, ChevronRight,CircleHelp,Cloud,Database,Edit2,LayoutDashboard,MapPin, Menu,Plus, RefreshCw, Search,Server,SlidersHorizontal,Wifi,WifiOff,X,} from "lucide-react";
-import {Area,AreaChart,CartesianGrid,Cell,Pie,PieChart,ResponsiveContainer,Tooltip,XAxis,YAxis, } from "recharts";
+import {Area,AreaChart,CartesianGrid,Cell,Pie,PieChart,ReferenceDot,ResponsiveContainer,Tooltip,XAxis,YAxis, } from "recharts";
 import { devicesService, measurementsService, alertsService, apiErrorMessage, } from "./servicesLayer";
 import { createAutoRefreshController } from "./utils/autoRefreshController";
+import { buildChartPoints, findAlertMarkers, normalizeMeasurementTypes, paginateRows, sampleChartPoints, toLocalDateTimeInput } from "./utils/measurementData";
 import { useSession, clearSession, isAdmin, requireAdmin } from "./auth";
 import Login from "./Login";
 import { validateSensor } from "./utils/sensorValidation";
@@ -48,6 +49,13 @@ function mergeMeasurements(existing, incoming) {
   return [...merged.values()].sort((a, b) =>
     (a.measuredAt || a.timestamp || "").localeCompare(b.measuredAt || b.timestamp || ""),
   );
+}
+
+function sameAlertRecords(current, incoming) {
+  if (current === incoming) return true;
+  if (!Array.isArray(incoming) || current.length !== incoming.length) return false;
+  const fields = ["id", "deviceId", "deviceName", "type", "value", "unit", "severity", "triggeredAt"];
+  return current.every((alert, index) => fields.every((field) => alert[field] === incoming[index]?.[field]));
 }
 
 function Layout({ children, alertCount }) {
@@ -1058,6 +1066,13 @@ function Alerts({ devices, alerts, error, loading, refreshing, onRefresh, sessio
     [severity, setSeverity] = useState("all"),
     [tab, setTab] = useState("history");
   const admin = isAdmin(session);
+  const handleTabKeyDown = (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const nextTab = event.key === "Home" ? "history" : event.key === "End" ? "thresholds" : tab === "history" ? "thresholds" : "history";
+    setTab(nextTab);
+    requestAnimationFrame(() => document.getElementById(`alerts-tab-${nextTab}`)?.focus());
+  };
   const normalizedAlerts = alerts.map((a) => ({ ...a, severity: a.severity || "WARNING" }));
   const deviceAlerts = device === "all"
     ? normalizedAlerts
@@ -1078,11 +1093,11 @@ function Alerts({ devices, alerts, error, loading, refreshing, onRefresh, sessio
         title="Alertes"
         description="Consultez les alertes déclenchées par les mesures des capteurs."
       />
-      {admin && <div className="alert-tabs" role="tablist" aria-label="Sections des alertes">
-        <button role="tab" aria-selected={tab === "history"} className={tab === "history" ? "selected" : ""} onClick={() => setTab("history")}>Historique</button>
-        <button role="tab" aria-selected={tab === "thresholds"} className={tab === "thresholds" ? "selected" : ""} onClick={() => setTab("thresholds")}>Seuils d’alerte</button>
+      {admin && <div className="alert-tabs" role="tablist" aria-label="Sections des alertes" onKeyDown={handleTabKeyDown}>
+        <button id="alerts-tab-history" role="tab" aria-controls="alerts-panel-history" tabIndex={tab === "history" ? 0 : -1} aria-selected={tab === "history"} className={tab === "history" ? "selected" : ""} onClick={() => setTab("history")}>Historique</button>
+        <button id="alerts-tab-thresholds" role="tab" aria-controls="alerts-panel-thresholds" tabIndex={tab === "thresholds" ? 0 : -1} aria-selected={tab === "thresholds"} className={tab === "thresholds" ? "selected" : ""} onClick={() => setTab("thresholds")}>Seuils d’alerte</button>
       </div>}
-      {admin && tab === "thresholds" ? <AlertThresholds devices={devices} types={types} typesError={typesError} onRetryTypes={onRefresh} /> : <section className="card inventory">
+      {admin && tab === "thresholds" ? <div id="alerts-panel-thresholds" role="tabpanel" aria-labelledby="alerts-tab-thresholds" tabIndex={0}><AlertThresholds devices={devices} types={types} typesError={typesError} onRetryTypes={onRefresh} /></div> : <section id={admin ? "alerts-panel-history" : undefined} role={admin ? "tabpanel" : undefined} aria-labelledby={admin ? "alerts-tab-history" : undefined} tabIndex={admin ? 0 : undefined} className="card inventory">
         <div className="inventory-head">
           <div>
             <h2>Historique des alertes</h2>
@@ -1191,170 +1206,178 @@ function Alerts({ devices, alerts, error, loading, refreshing, onRefresh, sessio
     </>
   );
 }
-function DataPage({ devices, types }) {
-  const [type, setType] = useState(""),
-    [device, setDevice] = useState("all"),
-    [start, setStart] = useState(""),
-    [end, setEnd] = useState(""),
-    [rows, setRows] = useState([]),
-    [loading, setLoading] = useState(true),
-    [error, setError] = useState("");
-  const availableTypes = useMemo(
-    () => types.map((x) => (typeof x === "string" ? x : x.type || x.name)).filter(Boolean),
-    [types],
-  );
+function DataPage({ devices, types, alerts, typesError, typesLoading, onRetryTypes }) {
+  const typeOptions = useMemo(() => normalizeMeasurementTypes(types), [types]);
+  const availableDevices = Array.isArray(devices) ? devices.filter((item) => item?.deviceId) : [];
+  const [type, setType] = useState("");
+  const [device, setDevice] = useState("all");
+  const [end, setEnd] = useState(() => toLocalDateTimeInput(new Date()));
+  const [start, setStart] = useState(() => toLocalDateTimeInput(new Date(Date.now() - 24 * 60 * 60 * 1000)));
+  const [rows, setRows] = useState([]);
+  const [loadedFilterKey, setLoadedFilterKey] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [retryVersion, setRetryVersion] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const deviceIds = availableDevices.map((item) => item.deviceId).join("\u0000");
+  const filterKey = `${device}\u0000${type}\u0000${start}\u0000${end}`;
+
   useEffect(() => {
-    if (!type && availableTypes.length) setType(availableTypes[0]);
-  }, [availableTypes, type]);
-  const deviceIds = devices.map((d) => d.deviceId).join("\u0000");
+    if (!type && typeOptions.length) setType(typeOptions[0].type);
+  }, [type, typeOptions]);
+
   useEffect(() => {
-    if (!deviceIds || !type) {
-      setLoading(false);
-      return;
+    if (!type) {
+      setLoading(Boolean(typesLoading));
+      return undefined;
     }
+    if (!deviceIds) {
+      setLoading(false);
+      setError("");
+      setRows([]);
+      return undefined;
+    }
+    if (!start || !end) {
+      setLoading(false);
+      setError("Renseignez les deux dates pour consulter une période.");
+      return undefined;
+    }
+    if (start > end) {
+      setLoading(false);
+      setError("La date de début doit précéder la date de fin.");
+      return undefined;
+    }
+
+    const aborter = new AbortController();
     let active = true;
     setLoading(true);
-    if (start && end && start > end) {
-      setError("Start date must be before end date.");
-      setRows([]);
-      setLoading(false);
-      return;
-    }
+    setError("");
     const allDeviceIds = deviceIds.split("\u0000").filter(Boolean);
     const selected = device === "all" ? allDeviceIds : allDeviceIds.filter((id) => id === device);
-    Promise.allSettled(
-      selected.map((deviceId) =>
-        measurementsService.query(deviceId, {
-          type,
-          start: start ? start.replace(" ", "T") + ":00" : undefined,
-          end: end ? end.replace(" ", "T") + ":59" : undefined,
-        }),
-      ),
-    ).then((results) => {
+    const requestStart = `${start}:00`;
+    const requestEnd = `${end}:59`;
+    Promise.allSettled(selected.map((deviceId) => measurementsService.query(deviceId, {
+      type,
+      start: requestStart,
+      end: requestEnd,
+      signal: aborter.signal,
+    }))).then((results) => {
       if (!active) return;
-      const failed = results.filter((r) => r.status === "rejected");
-      setRows(
-        results
-          .flatMap((r) => (r.status === "fulfilled" ? r.value : []))
-          .sort((a, b) =>
-            (a.measuredAt || "").localeCompare(b.measuredAt || ""),
-          ),
-      );
-      if (failed.length)
-        setError(
-          failed.length === selected.length
-            ? "Unable to load measurements."
-            : "Some device measurements could not be loaded.",
-        );
-      else setError("");
+      const failed = results.filter((result) => result.status === "rejected");
+      const succeeded = results.filter((result) => result.status === "fulfilled");
+      const nextRows = succeeded.flatMap((result) => Array.isArray(result.value) ? result.value : []);
+      if (succeeded.length) {
+        nextRows.sort((left, right) => String(left.measuredAt ?? "").localeCompare(String(right.measuredAt ?? "")));
+        setRows(nextRows);
+        setLoadedFilterKey(filterKey);
+      }
+      if (failed.length) {
+        const details = [...new Set(failed.map((result) => apiErrorMessage(result.reason)))];
+        setError(failed.length === selected.length
+          ? `Impossible de charger les mesures : ${details.join(" ")}`
+          : `Certaines mesures n’ont pas pu être chargées : ${details.join(" ")}`);
+      } else setError("");
       setLoading(false);
     });
-    return () => {
-      active = false;
-    };
-  }, [deviceIds, device, type, start, end]);
-  const points = useMemo(() => {
-    const grouped = new Map();
-    rows.forEach((m) => {
-      const time = m.measuredAt || m.timestamp;
-      if (!time) return;
-      const point = grouped.get(time) || { time };
-      point[m.deviceId] = m.value;
-      grouped.set(time, point);
-    });
-    return [...grouped.values()].sort((a, b) => a.time.localeCompare(b.time));
-  }, [rows]);
-  const series =
-    device === "all" ? devices : devices.filter((d) => d.deviceId === device);
+    return () => { active = false; aborter.abort(); };
+  }, [deviceIds, device, type, start, end, filterKey, retryVersion, typesLoading]);
+
+  const series = device === "all" ? availableDevices : availableDevices.filter((item) => item.deviceId === device);
+  const chartData = useMemo(() => {
+    const keys = device === "all"
+      ? [...new Set(rows.map((row) => row.deviceId).filter(Boolean))]
+      : device ? [device] : [];
+    const completePoints = buildChartPoints(rows);
+    return { points: completePoints, sampledPoints: sampleChartPoints(completePoints, keys) };
+  }, [rows, device]);
+  const { points, sampledPoints: chartPoints } = chartData;
+  const safeAlerts = useMemo(() => Array.isArray(alerts) ? alerts : [], [alerts]);
+  const alertMarkers = useMemo(() => findAlertMarkers(rows, safeAlerts, type), [rows, type, safeAlerts]);
+  const pageData = useMemo(() => paginateRows(rows, page, pageSize), [rows, page, pageSize]);
+  const typeUnit = typeOptions.find((item) => item.type === type)?.unit || rows.find((item) => item.type === type)?.unit || "";
+  const deviceNames = new Map(availableDevices.map((item) => [item.deviceId, item.name || item.deviceId]));
+  const staleResults = loadedFilterKey !== "" && loadedFilterKey !== filterKey;
+  const retry = () => setRetryVersion((value) => value + 1);
+  const colors = ["#3478ed", "#0f8b68", "#d08308", "#7351c8", "#c3473d", "#087f9c", "#a33f78", "#54872e", "#59677e", "#b26427"];
+
   return (
     <>
-      <PageTitle
-        eyebrow="TELEMETRY"
-        title="Data"
-        description="Explore measurement history."
-      />
-      <section className="card data-card">
+      <PageTitle eyebrow="TÉLÉMÉTRIE" title="Données" description="Consultez et comparez l’historique des mesures de vos capteurs." />
+      <section className="card data-card" aria-busy={loading}>
         <div className="filters data-filters">
-          <label>
-            Measurement type
-            <select value={type} onChange={(e) => setType(e.target.value)}> {types.map((t) => (
-              <option key={t} value={t}> {labels[t] || t}</option> ))}
+          <label htmlFor="data-type">Type de mesure
+            <select id="data-type" value={type} disabled={typeOptions.length === 0} onChange={(event) => { setType(event.target.value); setPage(1); }}>
+              {typeOptions.map((item) => <option key={item.type} value={item.type}>{labels[item.type] || item.type}{item.unit ? ` (${item.unit})` : ""}</option>)}
             </select>
           </label>
-          <label>
-            Device
-            <select value={device} onChange={(e) => setDevice(e.target.value)}>
-              <option value="all">All devices</option>
-              {devices.map((d) => ( <option key={d.deviceId} value={d.deviceId}> {d.name} </option> ))}
+          <label htmlFor="data-device">Capteur
+            <select id="data-device" value={device} onChange={(event) => { setDevice(event.target.value); setPage(1); }}>
+              <option value="all">Tous les capteurs</option>
+              {availableDevices.map((item) => <option key={item.deviceId} value={item.deviceId}>{item.name || item.deviceId}</option>)}
             </select>
           </label>
-          <label> Start
-            <input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
+          <label htmlFor="data-start">Depuis
+            <input id="data-start" type="datetime-local" value={start} max={end || undefined} onChange={(event) => { setStart(event.target.value); setPage(1); }} />
           </label>
-          <label> End
-            <input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
+          <label htmlFor="data-end">Jusqu’au
+            <input id="data-end" type="datetime-local" value={end} min={start || undefined} onChange={(event) => { setEnd(event.target.value); setPage(1); }} />
           </label>
         </div>
-        {error && <div className="form-error">{error}</div>}
-        {loading ? (
-          <div className="load-state">Loading measurements...</div>
-        ) : (
-          <>
-            <h2>Evolution - {labels[type] || type}</h2>
-            <ResponsiveContainer width="100%" height={300}>
-              <AreaChart data={points}>
-                <CartesianGrid stroke="#edf1f6" vertical={false} />
-                <XAxis dataKey="time" tickFormatter={stamp} />
-                <YAxis />
-                <Tooltip
-                  labelFormatter={(v) => v}
-                  formatter={(v) => [
-                    v + (rows.find((m) => m.type === type)?.unit || ""),
-                  ]}
-                />
-                {series.map((d, i) => (
-                  <Area
-                    key={d.deviceId}
-                    type="monotone"
-                    dataKey={d.deviceId}
-                    name={d.name}
-                    connectNulls
-                    stroke={["#3478ed", "#10b981", "#f59e0b", "#8b5cf6"][i % 4]}
-                    fill="none"
-                  />
-                ))}
-              </AreaChart>
-            </ResponsiveContainer>
-            <h2>Measurement history</h2>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Device</th>
-                    <th>Type</th>
-                    <th>Value</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((m, i) => (
-                    <tr key={m.deviceId + m.measuredAt + i}>
-                      <td>{m.measuredAt || m.timestamp}</td>
-                      <td>{m.deviceId}</td>
-                      <td>{labels[m.type] || m.type}</td>
-                      <td>
-                        {m.value} {m.unit}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!rows.length && (
-                <div className="empty">No measurements for these filters.</div>
-              )}
-            </div>
-          </>
-        )}
+
+        {typesError && <div className="data-page-error" role="alert">{typesError} <button className="button secondary" onClick={onRetryTypes}>Recharger les types</button></div>}
+        {!typesError && typeOptions.length === 0 && (typesLoading
+          ? <div className="load-state" role="status">Chargement des types de mesure…</div>
+          : <div className="empty" role="status">Aucun type de mesure n’est disponible.</div>)}
+        {error && <div className="data-page-error" role="alert"><AlertTriangle size={17} aria-hidden="true"/> <span>{error}</span><button className="button secondary" onClick={retry} disabled={loading}>Réessayer</button></div>}
+        {loading && rows.length > 0 && <p className="data-refreshing" role="status"><RefreshCw size={15} className="spin" aria-hidden="true"/> Actualisation des résultats ; les données précédentes restent visibles.</p>}
+        {loading && rows.length === 0 && !typesError && typeOptions.length > 0 && <div className="load-state" role="status">Chargement des mesures…</div>}
+        {staleResults && !loading && <p className="data-refreshing" role="status">Les résultats affichés correspondent aux derniers filtres chargés.</p>}
+
+        {typeOptions.length > 0 && <>
+          <section className="data-chart-section" aria-labelledby="data-chart-title">
+            <div className="data-chart-title"><h2 id="data-chart-title">Évolution · {labels[type] || type}{typeUnit ? ` (${typeUnit})` : ""}</h2><p>{points.length === chartPoints.length ? `${points.length} points` : `${chartPoints.length} points affichés sur ${points.length} · pics et creux conservés`}</p></div>
+            {chartPoints.length === 0 ? <div className="data-chart-empty">Aucune mesure numérique datée ne correspond à ces filtres.</div> : <>
+              <div className="data-chart-frame">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={chartPoints} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
+                    <CartesianGrid stroke="#edf1f6" vertical={false}/>
+                    <XAxis dataKey="time" tickFormatter={stamp} minTickGap={28} tick={{ fontSize: 11, fill: "#64748b" }}/>
+                    <YAxis tick={{ fontSize: 11, fill: "#64748b" }} width={52}/>
+                    <Tooltip labelFormatter={(value) => stamp(value)} formatter={(value, name) => [`${value} ${typeUnit}`, deviceNames.get(name) || name]}/>
+                    {series.map((item, index) => <Area key={item.deviceId} type="linear" dataKey={item.deviceId} name={item.name || item.deviceId} connectNulls stroke={colors[index % colors.length]} strokeWidth={2} fill="none" isAnimationActive={false}/>) }
+                    {alertMarkers.map((marker) => <ReferenceDot key={marker.alertId ?? `${marker.deviceId}-${marker.time}-${marker.value}`} x={marker.time} y={marker.value} r={4} fill="#c3473d" stroke="#fff" strokeWidth={2} isFront/>) }
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="measurement-legend" aria-label="Légende des capteurs">{series.map((item, index) => <span key={item.deviceId}><i style={{ background: colors[index % colors.length] }} aria-hidden="true"/>{item.name || item.deviceId}</span>)}</div>
+              {alertMarkers.length > 0 && <p className="data-alert-marker-note">Point rouge : mesure correspondant à une alerte existante ({alertMarkers.length}{alertMarkers.length === 100 ? ' dernières' : ''}).</p>}
+              {chartPoints.length < points.length && <p className="data-sampling-note">La courbe est échantillonnée pour rester fluide ; les extrêmes locaux restent inclus. Le tableau conserve toutes les mesures.</p>}
+            </>}
+          </section>
+
+          <section aria-labelledby="data-table-title">
+            <div className="data-table-heading"><div><h2 id="data-table-title">Historique des mesures</h2><p>{rows.length.toLocaleString("fr-FR")} résultat{rows.length === 1 ? "" : "s"} pour la période sélectionnée</p></div></div>
+            {rows.length === 0 && !loading ? <div className="empty" role="status">Aucune mesure pour ces filtres. Élargissez la période ou choisissez un autre type.</div> : <>
+              <div className="data-table-wrap">
+                <table className="data-table">
+                  <caption className="sr-only">Historique paginé des mesures filtrées</caption>
+                  <thead><tr><th scope="col">Date et heure</th><th scope="col">Capteur</th><th scope="col">Type</th><th scope="col">Valeur</th></tr></thead>
+                  <tbody>{pageData.rows.map((measurement, index) => <tr key={measurement.id ?? `${measurement.deviceId}-${measurement.measuredAt}-${index}`}>
+                    <td>{measurement.measuredAt ? stamp(measurement.measuredAt) : "Date inconnue"}</td>
+                    <td><span>{deviceNames.get(measurement.deviceId) || measurement.deviceId || "Capteur inconnu"}</span><small>{measurement.deviceId}</small></td>
+                    <td>{labels[measurement.type] || measurement.type || "Type inconnu"}</td>
+                    <td>{measurement.value ?? "—"} {measurement.unit || ""}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div>
+              {rows.length > 0 && <nav className="data-pagination" aria-label="Pagination de l’historique des mesures">
+                <span>Affichage de {pageData.start + 1} à {pageData.end} sur {rows.length.toLocaleString("fr-FR")} mesures</span>
+                <div className="data-pagination-controls"><label htmlFor="data-page-size">Lignes par page</label><select id="data-page-size" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select><button type="button" aria-label="Page précédente" disabled={pageData.page <= 1} onClick={() => setPage(Math.max(1, pageData.page - 1))}><ChevronLeft size={18}/></button><span>Page {pageData.page} sur {pageData.pageCount}</span><button type="button" aria-label="Page suivante" disabled={pageData.page >= pageData.pageCount} onClick={() => setPage(Math.min(pageData.pageCount, pageData.page + 1))}><ChevronRight size={18}/></button></div>
+              </nav>}
+            </>}
+          </section>
+        </>}
       </section>
     </>
   );
@@ -1436,7 +1459,7 @@ function AppContent() {
         updateError("devices", "");
       } else updateError("devices", `Capteurs : ${apiErrorMessage(deviceResult.reason)}`);
       if (alertResult.status === "fulfilled") {
-        setAlerts(alertResult.value);
+        setAlerts((current) => sameAlertRecords(current, alertResult.value) ? current : alertResult.value);
         updateError("alerts", "");
       } else updateError("alerts", `Alertes : ${apiErrorMessage(alertResult.reason)}`);
       if (typeResult.status === "fulfilled" && typesRequest.current) {
@@ -1565,7 +1588,7 @@ function AppContent() {
         />
         <Route path="/appareils" element={<Devices devices={devices} />} />
         <Route path="/alertes" element={<Alerts devices={devices} alerts={alerts} error={errors.alerts} loading={loading} refreshing={refreshing} onRefresh={reload} session={session} types={types} typesError={errors.types} />} />
-        <Route path="/donnees" element={<DataPage devices={devices} types={types} />} />
+        <Route path="/donnees" element={<DataPage devices={devices} types={types} alerts={alerts} typesError={errors.types} typesLoading={loading && !types.length} onRetryTypes={reload} />} />
         <Route path="/utilisateurs" element={isAdmin(session) ? <NotFound /> : <Navigate to="/dashboard" replace />} />
         <Route path="*" element={<NotFound />} />
       </Routes>

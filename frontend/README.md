@@ -196,6 +196,25 @@ Ces tests automatisés ne sont pas des tests fonctionnels avec le Backend réel.
 - **Périodes API :** le contrôleur Backend exige `start` et `end` pour la route `/period` ; une recherche avec une seule borne n’a pas été validée et peut être rejetée.
 # H3 — Gestion des seuils d’alerte (F9)
 
+## H3-FIX — Diagnostic et performance de Données
+
+La page Données était vide car `/api/measurement-types` renvoie des DTO objets (`{ type, unit, ... }`), alors que le composant les utilisait directement comme enfants de `<option>`. React lève une exception (« Objects are not valid as a React child ») et le rendu s’interrompt. Les réponses API et Mock sont maintenant normalisées en options textuelles `{ type, unit }`.
+
+Le backend expose l’historique récent par capteur (100 mesures) et l’historique filtré par type ou période, sans pagination pour ces routes. La période exige `start` et `end`. L’interface initialise une fenêtre locale des dernières 24 heures, permet de consulter des périodes plus anciennes, annule les requêtes de filtre obsolètes, conserve les anciennes lignes pendant le rafraîchissement et ne recharge pas l’historique lors du polling H2 de cinq secondes. La pagination frontend affiche 10, 25, 50 ou 100 lignes (25 par défaut); toutes les lignes retournées restent consultables. Le graphique échantillonne jusqu’à environ 1 200 points en conservant les minima/maxima par segment; le tableau conserve les données non échantillonnées.
+
+Mesure de fixture locale exécutée avec Node (`npm test`), sur la préparation des points, l’échantillonnage et la première page; temps observés sur cette exécution :
+
+| Mesures | JSON fixture | Temps | Points du graphique |
+| ---: | ---: | ---: | ---: |
+| 0 | 2 B | 0,11 ms | 0 |
+| 20 | 2 332 B | 0,30 ms | 2 |
+| 1 000 | 117 894 B | 3,44 ms | 100 |
+| 5 000 | 593 894 B | 18,25 ms | 500 |
+| 10 000 | 1 188 895 B | 24,62 ms | 1 000 |
+| 50 000 | 5 988 895 B | 187,23 ms | 416 |
+
+Ces chiffres mesurent uniquement les fixtures Node, pas la latence API, le temps de rendu du navigateur, la mémoire GPU ou une session utilisateur réelle. Aucun volume artificiel n’a été écrit dans PostgreSQL. Le backend ne proposant pas de pagination pour l’historique filtré, le client reçoit encore toutes les lignes de la période demandée; une période large peut donc augmenter le transfert et l’usage mémoire. Le build conserve l’avertissement Vite sur un chunk JavaScript supérieur à 500 kB.
+
 L’onglet **Seuils d’alerte** est visible uniquement pour ADMIN. Il utilise `GET /api/alerts/thresholds/{deviceId}`, `POST /api/alerts/thresholds`, `PUT /api/alerts/thresholds/{id}` et `DELETE /api/alerts/thresholds/{id}`. Le catalogue des types et unités vient de `GET /api/measurement-types`. Le backend accepte des bornes `Double` nullables, exige au moins une borne et impose `min < max` lorsque les deux sont renseignées. Les types/unités configurés sont temperature (°C), humidity (%), pressure (hPa), co2 (ppm), water_volume (L) et presence (bool).
 
 ## Procédure manuelle T8
