@@ -1,9 +1,10 @@
 import axios from "axios";
-import { mockDevices, mockMeasurements, mockAlerts, measurementCatalog } from "./data/mockData";
+import { mockDevices, mockMeasurements, mockAlerts, mockThresholds, measurementCatalog } from "./data/mockData";
 import {
   createDevicesService,
   apiErrorMessage,
 } from "./utils/devicesServiceCore";
+import { compareMeasurementTime, normalizeMeasurement, unwrapRows } from "./utils/measurementData";
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8080";
 export const dataMode = import.meta.env.VITE_DATA_MODE === "mock" ? "mock" : "api";
@@ -43,6 +44,43 @@ export const alertsService = {
   },
 };
 
+export const thresholdsService = {
+  mode,
+  async list(deviceId, { signal } = {}) {
+    if (mode === "mock") return mockThresholds.filter(row => row.deviceId === deviceId).map(row => ({ ...row }));
+    const { data } = await api.get(`/api/alerts/thresholds/${encodeURIComponent(deviceId)}`, { signal });
+    return Array.isArray(data) ? data : data.content ?? data.thresholds ?? [];
+  },
+  async create(payload) {
+    if (mode === "mock") {
+      const row = { ...payload, id: Math.max(0, ...mockThresholds.map(item => item.id)) + 1, deviceName: mockDevices.find(device => device.deviceId === payload.deviceId)?.name ?? payload.deviceId };
+      mockThresholds.push(row);
+      return { ...row };
+    }
+    const { data } = await api.post('/api/alerts/thresholds', payload);
+    return data;
+  },
+  async update(id, payload) {
+    if (mode === "mock") {
+      const index = mockThresholds.findIndex(row => row.id === id);
+      if (index < 0) throw Object.assign(new Error('Seuil introuvable'), { status: 404 });
+      mockThresholds[index] = { ...mockThresholds[index], ...payload };
+      return { ...mockThresholds[index] };
+    }
+    const { data } = await api.put(`/api/alerts/thresholds/${encodeURIComponent(id)}`, payload);
+    return data;
+  },
+  async remove(id) {
+    if (mode === "mock") {
+      const index = mockThresholds.findIndex(row => row.id === id);
+      if (index < 0) throw Object.assign(new Error('Seuil introuvable'), { status: 404 });
+      mockThresholds.splice(index, 1);
+      return;
+    }
+    await api.delete(`/api/alerts/thresholds/${encodeURIComponent(id)}`);
+  },
+};
+
 export const measurementsService = {
   mode,
   async types({ signal } = {}) {
@@ -50,39 +88,38 @@ export const measurementsService = {
       type, unit: values.unit, minValue: values.min, maxValue: values.max, enabled: true,
     }));
     const { data } = await api.get('/api/measurement-types', { signal });
-    return Array.isArray(data) ? data : data.content ?? data.types ?? [];
+    return unwrapRows(data, ['content', 'types', 'data']);
   },
   async byDevice(deviceId, { signal } = {}) {
-    if (mode === "mock") return mockMeasurements.flatMap((row, rowIndex) => row.deviceId === deviceId ? row.measurements.map((measurement, index) => ({
+    if (mode === "mock") return mockMeasurements.flatMap((row, rowIndex) => row.deviceId === deviceId ? row.measurements.map((measurement, index) => normalizeMeasurement({
       id: rowIndex * 10 + index + 1,
       messageId: row.messageId,
-      deviceId,
       type: measurement.type,
       value: measurement.value,
       unit: measurement.unit,
       measuredAt: row.timestamp,
       receivedAt: row.timestamp,
-    })) : []).sort((a, b) => a.measuredAt.localeCompare(b.measuredAt));
+    }, deviceId)) : []).sort(compareMeasurementTime);
     const { data } = await api.get(`/api/measurements/device/${encodeURIComponent(deviceId)}`, { signal });
-    return Array.isArray(data) ? data : data.content ?? data.measurements ?? [];
+    return unwrapRows(data).map(row => normalizeMeasurement(row, deviceId));
   },
-  async query(deviceId, { type, start, end } = {}) {
+  async query(deviceId, { type, start, end, signal } = {}) {
     let rows;
     if (mode === 'mock') {
       rows = await this.byDevice(deviceId);
       if (start) rows = rows.filter(m => new Date(m.measuredAt).getTime() >= new Date(start).getTime());
       if (end) rows = rows.filter(m => new Date(m.measuredAt).getTime() <= new Date(end).getTime());
     } else if (start || end) {
-      const params = new URLSearchParams({ start: start ?? '', end: end ?? '' });
-      const { data } = await api.get(`/api/measurements/device/${encodeURIComponent(deviceId)}/period?${params}`);
-      rows = Array.isArray(data) ? data : data.content ?? data.measurements ?? [];
+      if (!start || !end) throw new Error('Renseignez les deux dates pour filtrer par période.');
+      const { data } = await api.get(`/api/measurements/device/${encodeURIComponent(deviceId)}/period`, { params: { start, end }, signal });
+      rows = unwrapRows(data).map(row => normalizeMeasurement(row, deviceId));
     } else if (type) {
-      const { data } = await api.get(`/api/measurements/device/${encodeURIComponent(deviceId)}/type/${encodeURIComponent(type)}`);
-      rows = Array.isArray(data) ? data : data.content ?? data.measurements ?? [];
-    } else rows = await this.byDevice(deviceId);
-    return rows.filter(m => !type || m.type === type)
-      .map(m => ({ ...m, deviceId, measuredAt: m.measuredAt ?? m.timestamp }))
-      .sort((a, b) => a.measuredAt.localeCompare(b.measuredAt));
+      const { data } = await api.get(`/api/measurements/device/${encodeURIComponent(deviceId)}/type/${encodeURIComponent(type)}`, { signal });
+      rows = unwrapRows(data).map(row => normalizeMeasurement(row, deviceId));
+    } else rows = await this.byDevice(deviceId, { signal });
+    return rows.filter(m => m && (!type || m.type === type))
+      .map(m => ({ ...m, deviceId: m.deviceId || deviceId, measuredAt: m.measuredAt ?? m.timestamp ?? null }))
+      .sort(compareMeasurementTime);
   },
 };
 export { apiErrorMessage };
