@@ -60,3 +60,10 @@ export const mockThresholds = [
   { id: 2, deviceId: 'sensor-room-01', deviceName: 'Salle serveur', type: 'humidity', minThreshold: null, maxThreshold: 80, enabled: true },
   { id: 3, deviceId: 'sensor-co2-01', deviceName: 'Laboratoire', type: 'co2', minThreshold: null, maxThreshold: 1500, enabled: true },
 ]
+
+export const mockUsers = [
+  { id: 1, username: 'admin', role: 'ADMIN', enabled: true, createdAt: '2025-01-12T09:00:00' },
+  { id: 2, username: 'demo-user', role: 'USER', enabled: true, createdAt: '2025-02-04T11:30:00' },
+  { id: 3, username: 'technicien', role: 'USER', enabled: true, createdAt: '2025-03-18T08:15:00' },
+  { id: 4, username: 'observateur', role: 'USER', enabled: false, createdAt: '2025-04-02T14:45:00' },
+]

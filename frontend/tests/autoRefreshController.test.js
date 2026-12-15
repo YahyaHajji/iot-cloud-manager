@@ -1,4 +1,4 @@
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createAutoRefreshController, REFRESH_INTERVAL_MS } from '../src/utils/autoRefreshController.js'
 

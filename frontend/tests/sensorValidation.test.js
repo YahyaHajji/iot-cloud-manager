@@ -1,4 +1,4 @@
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { validateSensor } from '../src/utils/sensorValidation.js'
 import { createDevicesService, apiErrorMessage } from '../src/utils/devicesServiceCore.js'
