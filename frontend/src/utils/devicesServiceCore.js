@@ -41,7 +41,168 @@ export function createDevicesService({ mode = 'mock', api, seed = [] }) {
       if (index < 0) throw Object.assign(new Error('Capteur introuvable.'), { status: 404 })
       memory[index] = { ...memory[index], enabled }; return copy(memory[index])
     },
+    applyMockCommand(id, type, params = {}) {
+      if (mode !== 'mock') return
+      const index = memory.findIndex(device => String(device.id) === String(id))
+      if (index < 0) return
+      const patch = type === 'set_interval' ? { intervalSec: params.intervalSec }
+        : type === 'enable' ? { enabled: true }
+          : type === 'disable' ? { enabled: false } : {}
+      memory[index] = { ...memory[index], ...patch }
+    },
   }
+}
+
+export const DEVICE_COMMAND_TYPES = Object.freeze(['set_interval', 'enable', 'disable', 'ping'])
+export const COMMAND_POLL_INTERVAL_MS = 2000
+export const COMMAND_POLL_MAX_DURATION_MS = 15000
+export const TERMINAL_COMMAND_STATUSES = Object.freeze(['ACKNOWLEDGED', 'FAILED', 'TIMEOUT'])
+export function createCommandSendGuard() {
+  let locked = false
+  return {
+    acquire() { if (locked) return false; locked = true; return true },
+    release() { locked = false },
+    get isLocked() { return locked },
+  }
+}
+
+const numericDevicePathId = id => {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('L’identifiant numérique du capteur est obligatoire.')
+  return encodeURIComponent(id)
+}
+
+export function buildDeviceCommandPayload(type, intervalSec) {
+  if (!DEVICE_COMMAND_TYPES.includes(type)) throw new Error('Type de commande invalide.')
+  if (type !== 'set_interval') return { type, params: {} }
+  const value = typeof intervalSec === 'number' ? intervalSec : Number(intervalSec)
+  const integerInput = typeof intervalSec === 'number'
+    ? Number.isInteger(intervalSec)
+    : typeof intervalSec === 'string' && /^\d+$/.test(intervalSec)
+  if (!integerInput || !Number.isInteger(value) || value < 1 || value > 3600) {
+    throw new Error('L’intervalle doit être un entier compris entre 1 et 3600 secondes.')
+  }
+  return { type, params: { intervalSec: value } }
+}
+
+export function sortAndLimitCommands(commands, limit = 10) {
+  return [...(Array.isArray(commands) ? commands : [])]
+    .sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+    .slice(0, limit)
+}
+
+export function createCommandPoller({ command, getHistory, onCommand, onUnconfirmed, onTerminal, onStop, intervalMs = COMMAND_POLL_INTERVAL_MS, maxDurationMs = COMMAND_POLL_MAX_DURATION_MS, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, now = Date.now }) {
+  let timer = null
+  let deadlineTimer = null
+  let stopped = true
+  let inFlight = false
+  let startedAt = 0
+  const stop = () => {
+    stopped = true
+    if (timer !== null) clearTimeoutFn(timer)
+    if (deadlineTimer !== null) clearTimeoutFn(deadlineTimer)
+    timer = null
+    deadlineTimer = null
+    onStop?.()
+  }
+  const schedule = () => {
+    const remaining = maxDurationMs - (now() - startedAt)
+    if (remaining <= 0) { stop(); onUnconfirmed?.(); return }
+    timer = setTimeoutFn(poll, Math.min(intervalMs, remaining))
+  }
+  const poll = async () => {
+    timer = null
+    if (stopped || inFlight) return
+    if (now() - startedAt >= maxDurationMs) { stop(); onUnconfirmed?.(); return }
+    inFlight = true
+    try {
+      const rows = await getHistory()
+      if (stopped) return
+      const latest = rows.find(row => row.commandId === command.commandId)
+      if (latest) {
+        onCommand?.(latest)
+        if (TERMINAL_COMMAND_STATUSES.includes(latest.status)) { stop(); await onTerminal?.(latest); return }
+      }
+    } catch { /* Keep polling while the automatic follow-up window remains. */ }
+    finally { inFlight = false }
+    if (!stopped) schedule()
+  }
+  return {
+    start() {
+      if (command?.status !== 'PENDING' || !stopped) return
+      stopped = false
+      startedAt = now()
+      deadlineTimer = setTimeoutFn(() => {
+        stop()
+        onUnconfirmed?.()
+      }, maxDurationMs)
+      schedule()
+    },
+    stop,
+    get isRunning() { return !stopped },
+  }
+}
+
+export function createDeviceCommandsService({ mode = 'api', api, requireAdmin = () => {}, seed = [], onMockAcknowledged = () => {} } = {}) {
+  let mockRows = new Map(seed.map(([deviceId, rows]) => [String(deviceId), rows.map(row => ({ ...row, params: { ...(row.params ?? {}) } }))]))
+  let nextId = 1
+  const mockHistory = id => mockRows.get(String(id)) ?? []
+  const service = {
+    mode,
+    async list(deviceId, { signal } = {}) {
+      requireAdmin()
+      const id = numericDevicePathId(deviceId)
+      if (mode === 'api') {
+        const { data } = await api.get(`/api/devices/${id}/commands`, { signal })
+        return sortAndLimitCommands(data)
+      }
+      return sortAndLimitCommands(mockHistory(deviceId))
+    },
+    async create(deviceId, type, intervalSec) {
+      requireAdmin()
+      const id = numericDevicePathId(deviceId)
+      const payload = buildDeviceCommandPayload(type, intervalSec)
+      if (mode === 'api') {
+        const { data } = await api.post(`/api/devices/${id}/commands`, payload)
+        return data
+      }
+      const row = {
+        commandId: `mock-command-${nextId++}`,
+        deviceId: String(deviceId),
+        ...payload,
+        status: 'PENDING',
+        createdAt: new Date().toISOString(),
+        acknowledgedAt: null,
+      }
+      mockRows.set(String(deviceId), [row, ...mockHistory(deviceId)])
+      setTimeout(() => {
+        const current = mockHistory(deviceId).find(item => item.commandId === row.commandId)
+        if (current?.status === 'PENDING') {
+          service.setMockStatus(deviceId, row.commandId, 'ACKNOWLEDGED')
+          onMockAcknowledged(deviceId, type, payload.params)
+        }
+      }, 1200)
+      return { ...row, params: { ...row.params } }
+    },
+    setMockStatus(deviceId, commandId, status, acknowledgedAt = new Date().toISOString()) {
+      if (mode !== 'mock') throw new Error('Les statuts déterministes sont disponibles en mode Mock uniquement.')
+      if (!['PENDING', ...TERMINAL_COMMAND_STATUSES].includes(status)) throw new Error('Statut de commande invalide.')
+      mockRows.set(String(deviceId), mockHistory(deviceId).map(row => row.commandId === commandId
+        ? { ...row, status, acknowledgedAt: status === 'PENDING' ? null : acknowledgedAt }
+        : row))
+    },
+  }
+  if (mode === 'mock') {
+    for (const [deviceId, rows] of mockRows) {
+      for (const row of rows.filter(item => item.status === 'PENDING')) {
+        setTimeout(() => {
+          if (mockHistory(deviceId).find(item => item.commandId === row.commandId)?.status === 'PENDING') {
+            service.setMockStatus(deviceId, row.commandId, 'ACKNOWLEDGED')
+          }
+        }, 1200)
+      }
+    }
+  }
+  return service
 }
 
 export function apiErrorMessage(error) {

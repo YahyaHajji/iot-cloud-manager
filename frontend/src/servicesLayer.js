@@ -1,7 +1,8 @@
 import axios from "axios";
-import { mockDevices, mockMeasurements, mockAlerts, mockThresholds, mockUsers, measurementCatalog } from "./data/mockData";
+import { mockDevices, mockMeasurements, mockAlerts, mockThresholds, mockUsers, mockDeviceCommands, measurementCatalog } from "./data/mockData";
 import {
   createDevicesService,
+  createDeviceCommandsService,
   apiErrorMessage,
 } from "./utils/devicesServiceCore";
 import { compareMeasurementTime, normalizeMeasurement, unwrapRows } from "./utils/measurementData";
@@ -16,6 +17,11 @@ export const api = axios.create({
 });
 export const devicesService = createDevicesService({
   mode: dataMode, api, seed: mockDevices,
+});
+export const deviceCommandsService = createDeviceCommandsService({
+  mode: dataMode, api,
+  seed: mockDeviceCommands,
+  onMockAcknowledged: (id, type, params) => devicesService.applyMockCommand(id, type, params),
 });
 const mode = dataMode;
 
