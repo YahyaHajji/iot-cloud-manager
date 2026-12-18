@@ -2,6 +2,7 @@ import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   buildDeviceCommandPayload,
+  commandAcknowledgementDate,
   createCommandPoller,
   createCommandSendGuard,
   createDeviceCommandsService,
@@ -17,6 +18,14 @@ test('validates command types and interval boundaries before building minimal pa
   }
   for (const type of ['enable', 'disable', 'ping']) assert.deepEqual(buildDeviceCommandPayload(type), { type, params: {} })
   assert.throws(() => buildDeviceCommandPayload('reboot'))
+})
+
+test('only displays an acknowledgement timestamp when an ACK was received', () => {
+  const ackTime = '2026-12-01T10:00:00Z'
+  assert.equal(commandAcknowledgementDate({ status: 'TIMEOUT', acknowledgedAt: ackTime }), null)
+  assert.equal(commandAcknowledgementDate({ status: 'PENDING', acknowledgedAt: null }), null)
+  assert.equal(commandAcknowledgementDate({ status: 'ACKNOWLEDGED', acknowledgedAt: ackTime }), ackTime)
+  assert.equal(commandAcknowledgementDate({ status: 'FAILED', acknowledgedAt: ackTime }), ackTime)
 })
 
 test('send guard blocks overlapping command submissions until the current send ends', () => {

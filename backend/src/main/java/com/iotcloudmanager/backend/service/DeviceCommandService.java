@@ -14,6 +14,8 @@ import com.iotcloudmanager.backend.repository.DeviceRepository;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -27,17 +29,20 @@ public class DeviceCommandService {
     private final DeviceRepository deviceRepository;
     private final DeviceCommandRepository commandRepository;
     private final MqttCommandPublisher mqttCommandPublisher;
+    private final CommandPublicationFailureService publicationFailureService;
     private final ObjectMapper objectMapper;
 
     public DeviceCommandService(
             DeviceRepository deviceRepository,
             DeviceCommandRepository commandRepository,
             MqttCommandPublisher mqttCommandPublisher,
+            CommandPublicationFailureService publicationFailureService,
             ObjectMapper objectMapper
     ) {
         this.deviceRepository = deviceRepository;
         this.commandRepository = commandRepository;
         this.mqttCommandPublisher = mqttCommandPublisher;
+        this.publicationFailureService = publicationFailureService;
         this.objectMapper = objectMapper;
     }
 
@@ -68,10 +73,22 @@ public class DeviceCommandService {
         payload.put("params", request.getParams());
         payload.put("timestamp", saved.getCreatedAt());
 
-        mqttCommandPublisher.publish(
-                "iot/devices/" + device.getDeviceId() + "/commands",
-                payload
-        );
+        String topic = "iot/devices/" + device.getDeviceId() + "/commands";
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    try {
+                        mqttCommandPublisher.publish(topic, payload);
+                    } catch (RuntimeException e) {
+                        publicationFailureService.markFailed(saved.getCommandId(), e);
+                    }
+                }
+            });
+        } else {
+            // Supports direct service invocation in isolated unit tests; Spring requests always have a transaction.
+            mqttCommandPublisher.publish(topic, payload);
+        }
 
         return toResponse(saved);
     }
@@ -152,7 +169,7 @@ public class DeviceCommandService {
 
         for (DeviceCommand command : timedOut) {
             command.setStatus(DeviceCommandStatus.TIMEOUT);
-            command.setAcknowledgedAt(Instant.now());
+            command.setAcknowledgedAt(null);
         }
 
         commandRepository.saveAll(timedOut);
@@ -189,20 +206,13 @@ public class DeviceCommandService {
     private void applySuccessfulCommand(DeviceCommand command) {
         Map<String, Object> params = readParams(command.getParams());
 
-        switch (command.getType()) {
-            case "set_interval" -> {
-                Object interval = params.get("intervalSec");
-                if (interval instanceof Number number) {
-                    command.getDevice().setIntervalSec(number.intValue());
-                }
-            }
-            case "enable" -> command.getDevice().setEnabled(true);
-            case "disable" -> command.getDevice().setEnabled(false);
-            default -> {
+        if ("set_interval".equals(command.getType())) {
+            Object interval = params.get("intervalSec");
+            if (interval instanceof Number number) {
+                command.getDevice().setIntervalSec(number.intValue());
+                deviceRepository.save(command.getDevice());
             }
         }
-
-        deviceRepository.save(command.getDevice());
     }
 
     private String writeParams(Map<String, Object> params) {

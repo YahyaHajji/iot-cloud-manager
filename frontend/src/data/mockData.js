@@ -72,7 +72,7 @@ export const mockDeviceCommands = [
     { commandId: 'mock-history-1', deviceId: 'sensor-room-01', type: 'set_interval', params: { intervalSec: 5 }, status: 'ACKNOWLEDGED', createdAt: '2026-12-14T10:00:00.000Z', acknowledgedAt: '2026-12-14T10:00:01.200Z' },
     { commandId: 'mock-history-2', deviceId: 'sensor-room-01', type: 'ping', params: {}, status: 'PENDING', createdAt: '2026-12-14T09:45:00.000Z', acknowledgedAt: null },
     { commandId: 'mock-history-3', deviceId: 'sensor-room-01', type: 'disable', params: {}, status: 'FAILED', createdAt: '2026-12-14T09:30:00.000Z', acknowledgedAt: '2026-12-14T09:30:01.000Z' },
-    { commandId: 'mock-history-4', deviceId: 'sensor-room-01', type: 'enable', params: {}, status: 'TIMEOUT', createdAt: '2026-12-14T09:00:00.000Z', acknowledgedAt: '2026-12-14T09:00:10.000Z' },
+    { commandId: 'mock-history-4', deviceId: 'sensor-room-01', type: 'enable', params: {}, status: 'TIMEOUT', createdAt: '2026-12-14T09:00:00.000Z', acknowledgedAt: null },
   ]],
   ['2', [
     { commandId: 'mock-history-5', deviceId: 'sensor-room-02', type: 'ping', params: {}, status: 'ACKNOWLEDGED', createdAt: '2026-12-14T10:05:00.000Z', acknowledgedAt: '2026-12-14T10:05:00.900Z' },

@@ -90,6 +90,10 @@ export function sortAndLimitCommands(commands, limit = 10) {
     .slice(0, limit)
 }
 
+export function commandAcknowledgementDate(command) {
+  return command?.status === 'TIMEOUT' ? null : command?.acknowledgedAt ?? null
+}
+
 export function createCommandPoller({ command, getHistory, onCommand, onUnconfirmed, onTerminal, onStop, intervalMs = COMMAND_POLL_INTERVAL_MS, maxDurationMs = COMMAND_POLL_MAX_DURATION_MS, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, now = Date.now }) {
   let timer = null
   let deadlineTimer = null

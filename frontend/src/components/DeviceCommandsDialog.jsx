@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, RefreshCw, Send, X } from 'lucide-react'
 import { apiErrorMessage, deviceCommandsService } from '../servicesLayer'
-import { buildDeviceCommandPayload, createCommandPoller, createCommandSendGuard, sortAndLimitCommands } from '../utils/devicesServiceCore'
+import { buildDeviceCommandPayload, commandAcknowledgementDate, createCommandPoller, createCommandSendGuard, sortAndLimitCommands } from '../utils/devicesServiceCore'
 import { isAdmin, requireAdmin } from '../auth'
 
 const commandNames = { set_interval: 'Changer l’intervalle', enable: 'Activer par commande', disable: 'Désactiver par commande', ping: 'Tester la connexion' }
@@ -193,7 +193,7 @@ export default function DeviceCommandsDialog({ device, session, onClose, onDevic
           </section>
           <section className="device-command-history" aria-labelledby="device-command-history-title">
             <div className="device-command-section-head"><div><h3 id="device-command-history-title">Historique des commandes</h3><p>Les 10 commandes les plus récentes de ce capteur.</p></div><button className="button secondary" type="button" disabled={loading} onClick={() => void refreshHistory()}><RefreshCw size={14}/>Actualiser</button></div>
-            {loading ? <div className="device-command-empty" role="status"><RefreshCw className="spin" size={18}/>Chargement de l’historique…</div> : history.length ? <div className="device-command-table-wrap"><table className="device-command-table"><thead><tr><th>Type</th><th>Paramètres</th><th>Statut</th><th>Créée le</th><th>Accusé de réception</th></tr></thead><tbody>{history.map(row => <tr key={row.commandId}><td>{commandNames[row.type] || row.type}</td><td>{row.type === 'set_interval' ? `${row.params?.intervalSec ?? '—'} s` : '—'}</td><td><Status status={row.status}/></td><td>{dateLabel(row.createdAt)}</td><td>{dateLabel(row.acknowledgedAt)}</td></tr>)}</tbody></table></div> : <div className="device-command-empty">Aucune commande enregistrée pour ce capteur.</div>}
+            {loading ? <div className="device-command-empty" role="status"><RefreshCw className="spin" size={18}/>Chargement de l’historique…</div> : history.length ? <div className="device-command-table-wrap"><table className="device-command-table"><thead><tr><th>Type</th><th>Paramètres</th><th>Statut</th><th>Créée le</th><th>Accusé de réception</th></tr></thead><tbody>{history.map(row => <tr key={row.commandId}><td>{commandNames[row.type] || row.type}</td><td>{row.type === 'set_interval' ? `${row.params?.intervalSec ?? '—'} s` : '—'}</td><td><Status status={row.status}/></td><td>{dateLabel(row.createdAt)}</td><td>{dateLabel(commandAcknowledgementDate(row))}</td></tr>)}</tbody></table></div> : <div className="device-command-empty">Aucune commande enregistrée pour ce capteur.</div>}
           </section>
         </div>
       </section>
