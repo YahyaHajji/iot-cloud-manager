@@ -55,3 +55,26 @@ export const mockAlerts=[
  {id:3,deviceId:'sensor-room-05',type:'temperature',value:34,unit:'°C',severity:'WARNING',triggeredAt:new Date(Date.now()-60*60000).toISOString()},
  {id:4,deviceId:'sensor-greenhouse-02',type:'humidity',value:36,unit:'%',severity:'WARNING',triggeredAt:new Date(Date.now()-120*60000).toISOString()},
 ]
+export const mockThresholds = [
+  { id: 1, deviceId: 'sensor-room-01', deviceName: 'Salle serveur', type: 'temperature', minThreshold: 10, maxThreshold: 27, enabled: true },
+  { id: 2, deviceId: 'sensor-room-01', deviceName: 'Salle serveur', type: 'humidity', minThreshold: null, maxThreshold: 80, enabled: true },
+  { id: 3, deviceId: 'sensor-co2-01', deviceName: 'Laboratoire', type: 'co2', minThreshold: null, maxThreshold: 1500, enabled: true },
+]
+
+export const mockUsers = [
+  { id: 1, username: 'admin', role: 'ADMIN', enabled: true, createdAt: '2025-01-12T09:00:00' },
+  { id: 2, username: 'demo-user', role: 'USER', enabled: true, createdAt: '2025-02-04T11:30:00' },
+  { id: 3, username: 'technicien', role: 'USER', enabled: true, createdAt: '2025-03-18T08:15:00' },
+  { id: 4, username: 'observateur', role: 'USER', enabled: false, createdAt: '2025-04-02T14:45:00' },
+]
+export const mockDeviceCommands = [
+  ['1', [
+    { commandId: 'mock-history-1', deviceId: 'sensor-room-01', type: 'set_interval', params: { intervalSec: 5 }, status: 'ACKNOWLEDGED', createdAt: '2026-12-14T10:00:00.000Z', acknowledgedAt: '2026-12-14T10:00:01.200Z' },
+    { commandId: 'mock-history-2', deviceId: 'sensor-room-01', type: 'ping', params: {}, status: 'PENDING', createdAt: '2026-12-14T09:45:00.000Z', acknowledgedAt: null },
+    { commandId: 'mock-history-3', deviceId: 'sensor-room-01', type: 'disable', params: {}, status: 'FAILED', createdAt: '2026-12-14T09:30:00.000Z', acknowledgedAt: '2026-12-14T09:30:01.000Z' },
+    { commandId: 'mock-history-4', deviceId: 'sensor-room-01', type: 'enable', params: {}, status: 'TIMEOUT', createdAt: '2026-12-14T09:00:00.000Z', acknowledgedAt: null },
+  ]],
+  ['2', [
+    { commandId: 'mock-history-5', deviceId: 'sensor-room-02', type: 'ping', params: {}, status: 'ACKNOWLEDGED', createdAt: '2026-12-14T10:05:00.000Z', acknowledgedAt: '2026-12-14T10:05:00.900Z' },
+  ]],
+]

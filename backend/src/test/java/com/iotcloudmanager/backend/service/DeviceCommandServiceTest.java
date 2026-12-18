@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
 import java.util.List;
@@ -22,11 +23,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -41,6 +42,9 @@ class DeviceCommandServiceTest {
     @Mock
     private MqttCommandPublisher mqttCommandPublisher;
 
+    @Mock
+    private CommandPublicationFailureService publicationFailureService;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private DeviceCommandService newService() {
@@ -48,6 +52,7 @@ class DeviceCommandServiceTest {
                 deviceRepository,
                 commandRepository,
                 mqttCommandPublisher,
+                publicationFailureService,
                 objectMapper
         );
     }
@@ -90,6 +95,31 @@ class DeviceCommandServiceTest {
     }
 
     @Test
+    void commandIsPersistedBeforeAfterCommitPublication() {
+        Device device = device("sensor-room-01");
+        when(deviceRepository.findById(1L)).thenReturn(Optional.of(device));
+        when(commandRepository.save(any(DeviceCommand.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        CreateDeviceCommandRequest request = new CreateDeviceCommandRequest();
+        request.setType("ping");
+        request.setParams(Map.of());
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            newService().createCommand(1L, request);
+            org.mockito.Mockito.verifyNoInteractions(mqttCommandPublisher);
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(synchronization -> synchronization.afterCommit());
+            var ordered = inOrder(commandRepository, mqttCommandPublisher);
+            ordered.verify(commandRepository).save(any(DeviceCommand.class));
+            ordered.verify(mqttCommandPublisher)
+                    .publish(eq("iot/devices/sensor-room-01/commands"), any());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
     void shouldUpdateIntervalAfterAcknowledgement() {
         Device device = device("sensor-room-01");
         DeviceCommand command = command(device, "set_interval", "{\"intervalSec\":10}");
@@ -111,7 +141,7 @@ class DeviceCommandServiceTest {
     }
 
     @Test
-    void shouldDisableDeviceAfterSuccessfulAcknowledgement() {
+    void commandDisableAckDoesNotChangeAdministrativeDeviceEnablement() {
         Device device = device("sensor-room-01");
         DeviceCommand command = command(device, "disable", "{}");
         when(commandRepository.findByCommandId(command.getCommandId()))
@@ -126,8 +156,7 @@ class DeviceCommandServiceTest {
         newService().processAcknowledgement(ack);
 
         assertEquals(DeviceCommandStatus.ACKNOWLEDGED, command.getStatus());
-        assertFalse(device.isEnabled());
-        verify(deviceRepository).save(device);
+        assertEquals(true, device.isEnabled());
     }
 
     @Test
@@ -161,7 +190,46 @@ class DeviceCommandServiceTest {
         newService().markTimedOutCommands();
 
         assertEquals(DeviceCommandStatus.TIMEOUT, command.getStatus());
+        assertEquals(null, command.getAcknowledgedAt());
         verify(commandRepository).saveAll(List.of(command));
+    }
+
+    @Test
+    void duplicateAcknowledgementIsIdempotent() {
+        Device device = device("sensor-room-01");
+        DeviceCommand command = command(device, "set_interval", "{\"intervalSec\":10}");
+        command.setStatus(DeviceCommandStatus.ACKNOWLEDGED);
+        when(commandRepository.findByCommandId(command.getCommandId())).thenReturn(Optional.of(command));
+        DeviceCommandAcknowledgement ack = acknowledgement(command, "ok");
+
+        newService().processAcknowledgement(ack);
+        newService().processAcknowledgement(ack);
+
+        assertEquals(DeviceCommandStatus.ACKNOWLEDGED, command.getStatus());
+        assertEquals(5, device.getIntervalSec());
+    }
+
+    @Test
+    void lateAcknowledgementDoesNotRewriteTimedOutCommand() {
+        Device device = device("sensor-room-01");
+        DeviceCommand command = command(device, "enable", "{}");
+        command.setStatus(DeviceCommandStatus.TIMEOUT);
+        when(commandRepository.findByCommandId(command.getCommandId())).thenReturn(Optional.of(command));
+
+        newService().processAcknowledgement(acknowledgement(command, "ok"));
+
+        assertEquals(DeviceCommandStatus.TIMEOUT, command.getStatus());
+        assertEquals(null, command.getAcknowledgedAt());
+        assertEquals(true, device.isEnabled());
+    }
+
+    private DeviceCommandAcknowledgement acknowledgement(DeviceCommand command, String result) {
+        DeviceCommandAcknowledgement ack = new DeviceCommandAcknowledgement();
+        ack.setSchemaVersion(1);
+        ack.setCommandId(command.getCommandId());
+        ack.setDeviceId(command.getDevice().getDeviceId());
+        ack.setResult(result);
+        return ack;
     }
 
     private Device device(String deviceId) {

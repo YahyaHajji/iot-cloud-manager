@@ -1,4 +1,4 @@
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import process from 'node:process'
 import { createServer } from 'vite'
@@ -8,6 +8,7 @@ test('mock services, CRUD and demo auth work without making Backend requests', a
   process.env.VITE_DATA_MODE = 'mock'
   const entries = new Map([
     ['iot-cloud-session-api', JSON.stringify({ accessToken: 'real-jwt', username: 'api-user' })],
+    ['iot-cloud-session-mock', JSON.stringify({ username: 'demo', role: 'Administrateur', demo: true })],
   ])
   globalThis.localStorage = {
     getItem: key => entries.get(key) ?? null,
@@ -24,6 +25,8 @@ test('mock services, CRUD and demo auth work without making Backend requests', a
   try {
     const services = await vite.ssrLoadModule('/src/servicesLayer.js')
     const auth = await vite.ssrLoadModule('/src/auth.js')
+    assert.equal(auth.getSession().role, 'ADMIN')
+    auth.clearSession()
     const calls = []
     services.api.defaults.adapter = async config => {
       calls.push(config.url)
@@ -69,10 +72,14 @@ test('mock services, CRUD and demo auth work without making Backend requests', a
     assert.equal(auth.getSession(), null)
     await auth.login('demo', 'demo')
     assert.equal(auth.getSession().demo, true)
+    assert.equal(auth.getSession().role, 'ADMIN')
     assert.equal(auth.getSession().accessToken, undefined)
     assert.equal(JSON.parse(entries.get('iot-cloud-session-api')).accessToken, 'real-jwt')
     auth.clearSession()
     assert.equal(entries.has('iot-cloud-session-mock'), false)
+    await auth.login('user', 'demo')
+    assert.equal(auth.getSession().role, 'USER')
+    auth.clearSession()
     assert.deepEqual(calls, [])
   } finally {
     await vite.close()
@@ -99,16 +106,19 @@ test('API mode uses the REST services and real JWT session without mock fallback
     const calls = []
     const history = [{ id: 12, deviceId: 'sensor-api-01', type: 'temperature', value: 22, unit: '°C', measuredAt: '2026-01-01T10:00:00', receivedAt: '2026-01-01T10:00:01' }]
     services.api.defaults.adapter = async config => {
-      calls.push({ method: config.method.toUpperCase(), url: config.url, authorization: config.headers.Authorization })
+      calls.push({ method: config.method.toUpperCase(), url: config.url, params: config.params, signal: config.signal, authorization: config.headers.Authorization })
       if (config.url === '/api/auth/login') return { data: { accessToken: 'jwt-real', tokenType: 'Bearer', username: 'api-user' }, status: 200, statusText: 'OK', headers: {}, config }
+      if (config.url === '/api/auth/me') return { data: { username: 'api-user', role: 'USER' }, status: 200, statusText: 'OK', headers: {}, config }
       if (config.url === '/api/devices') return { data: [{ id: 9, deviceId: 'sensor-api-01', status: 'ONLINE', enabled: true, lastMeasurements: [] }], status: 200, statusText: 'OK', headers: {}, config }
       if (config.url === '/api/alerts') return { data: [{ id: 3, deviceId: 'sensor-api-01', type: 'temperature', value: 22, unit: '°C', severity: 'WARNING', triggeredAt: '2026-01-01T10:00:00' }], status: 200, statusText: 'OK', headers: {}, config }
       if (config.url.includes('/api/alerts/device/')) return { data: [], status: 200, statusText: 'OK', headers: {}, config }
       if (config.url === '/api/measurement-types') return { data: [{ type: 'temperature', unit: '°C', enabled: true }], status: 200, statusText: 'OK', headers: {}, config }
+      if (config.url === '/api/measurements/device/sensor-malformed-01') return { data: null, status: 200, statusText: 'OK', headers: {}, config }
       if (config.url === '/api/measurements/device/sensor-api-01') return { data: history, status: 200, statusText: 'OK', headers: {}, config }
       if (config.url.includes('/type/temperature')) return { data: history, status: 200, statusText: 'OK', headers: {}, config }
-      if (config.url.includes('/period?')) return { data: history, status: 200, statusText: 'OK', headers: {}, config }
+      if (config.url.endsWith('/period')) return { data: history, status: 200, statusText: 'OK', headers: {}, config }
       if (config.url.includes('/api/alerts/')) return { data: [], status: 200, statusText: 'OK', headers: {}, config }
+      if (config.url === '/api/forbidden') throw Object.assign(new Error('Forbidden'), { config, response: { status: 403, data: { message: 'technical detail' } } })
       throw Object.assign(new Error('API request failed'), { config, response: { status: 500, data: {} } })
     }
 
@@ -116,6 +126,7 @@ test('API mode uses the REST services and real JWT session without mock fallback
     assert.equal(auth.getSession(), null)
     await auth.login('api-user', 'password')
     assert.equal(auth.getSession().accessToken, 'jwt-real')
+    assert.equal(auth.getSession().role, 'USER')
     assert.equal((await services.devicesService.list())[0].status, 'online')
     assert.equal((await services.alertsService.list())[0].severity, 'WARNING')
     assert.equal((await services.alertsService.byDevice('sensor-api-01')).length, 0)
@@ -123,11 +134,20 @@ test('API mode uses the REST services and real JWT session without mock fallback
     assert.equal((await services.measurementsService.byDevice('sensor-api-01'))[0].measuredAt, history[0].measuredAt)
     await services.measurementsService.query('sensor-api-01', { type: 'temperature' })
     await services.measurementsService.query('sensor-api-01', { start: '2026-01-01T00:00', end: '2026-01-01T23:59' })
-    await assert.rejects(services.api.get('/api/unavailable'))
+    const queryAborter = new AbortController()
+    await services.measurementsService.query('sensor-api-01', { type: 'temperature', start: '2026-01-01T00:00', end: '2026-01-01T23:59', signal: queryAborter.signal })
+    assert.equal(calls.filter(call => call.url.endsWith('/period')).at(-1).signal, queryAborter.signal)
+    await assert.rejects(services.measurementsService.byDevice('sensor-malformed-01'), /format de données inattendu/)
+    await assert.rejects(services.api.get('/api/forbidden'), error => {
+      assert.equal(error.userMessage, 'Action réservée à l’administrateur')
+      assert.equal(services.apiErrorMessage(error), 'Action réservée à l’administrateur')
+      return true
+    })
+    assert.equal(auth.getSession().role, 'USER')
     assert.equal(entries.has('iot-cloud-session-mock'), true)
     assert.ok(calls.filter(call => call.url !== '/api/auth/login').every(call => call.authorization === 'Bearer jwt-real'))
     assert.ok(calls.some(call => call.url === '/api/measurements/device/sensor-api-01/type/temperature'))
-    assert.ok(calls.some(call => call.url.startsWith('/api/measurements/device/sensor-api-01/period?')))
+    assert.ok(calls.some(call => call.url === '/api/measurements/device/sensor-api-01/period' && call.params.start === '2026-01-01T00:00' && call.params.end === '2026-01-01T23:59'))
   } finally {
     await vite.close()
     if (originalMode === undefined) delete process.env.VITE_DATA_MODE

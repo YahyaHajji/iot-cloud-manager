@@ -1,63 +1,22 @@
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  BrowserRouter,
-  NavLink,
-  Route,
-  Routes,
-  useLocation,
-  Navigate,
-} from "react-router-dom";
-import {
-  Activity,
-  AlertTriangle,
-  BarChart3,
-  Bell,
-  ChevronLeft,
-  ChevronRight,
-  CircleHelp,
-  Cloud,
-  Database,
-  Edit2,
-  LayoutDashboard,
-  LogOut,
-  MapPin,
-  Menu,
-  Plus,
-  Power,
-  RefreshCw,
-  Search,
-  Server,
-  SlidersHorizontal,
-  Trash2,
-  Wifi,
-  WifiOff,
-  X,
-} from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import {
-  devicesService,
-  measurementsService,
-  alertsService,
-  apiErrorMessage,
-} from "./servicesLayer";
-import { useSession, clearSession } from "./auth";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {BrowserRouter, NavLink,Route, Routes,useLocation, Navigate,} from "react-router-dom";
+import { Activity,AlertTriangle, BarChart3, Bell, ChevronLeft, ChevronRight,CircleHelp,Cloud,Database,Edit2,LayoutDashboard,MapPin, Menu,Plus, RefreshCw, Search,Server,SlidersHorizontal,Users,Wifi,WifiOff,X,} from "lucide-react";
+import {Area,AreaChart,CartesianGrid,Cell,Pie,PieChart,ReferenceDot,ResponsiveContainer,Tooltip,XAxis,YAxis, } from "recharts";
+import { devicesService, measurementsService, alertsService, apiErrorMessage, } from "./servicesLayer";
+import { createAutoRefreshController } from "./utils/autoRefreshController";
+import { buildChartPoints, findAlertMarkers, normalizeMeasurementTypes, paginateRows, sampleChartPoints, toLocalDateTimeInput } from "./utils/measurementData";
+import { useSession, clearSession, isAdmin, requireAdmin } from "./auth";
 import Login from "./Login";
 import { validateSensor } from "./utils/sensorValidation";
+import AlertThresholds from "./components/AlertThresholds";
 import "./App.css";
+
+const UsersPage = lazy(() => import("./pages/UsersPage"));
+const DeviceCommandsDialog = lazy(() => import("./components/DeviceCommandsDialog"));
+
 const labels = {
-  temperature: "Température",
+  temperature: "Température", 
   humidity: "Humidité",
   pressure: "Pression",
   co2: "CO₂",
@@ -71,85 +30,78 @@ const nav = [
   ["/alertes", "Alertes", Bell],
   ["/donnees", "Données", BarChart3],
 ];
-const stamp = (s) =>
-  s
-    ? new Date(s).toLocaleString("fr-FR", {
-        dateStyle: "medium",
-        timeStyle: "short",
-      })
-    : "—";
+const stamp = (s) => s ? new Date(s).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short",}) : "—";
+
+function latestMeasurements(devices) {
+  return devices.flatMap((device) => (device.lastMeasurements || []).map((measurement) => ({
+    ...measurement,
+    deviceId: device.deviceId,
+    measuredAt: measurement.measuredAt || measurement.timestamp || device.lastSeenAt,
+  }))).filter((measurement) => measurement.measuredAt);
+}
+
+function mergeMeasurements(existing, incoming) {
+  const merged = new Map(existing.map((measurement) => [
+    `${measurement.deviceId}\u0000${measurement.type}\u0000${measurement.measuredAt || measurement.timestamp}`,
+    measurement,
+  ]));
+  incoming.forEach((measurement) => merged.set(
+    `${measurement.deviceId}\u0000${measurement.type}\u0000${measurement.measuredAt || measurement.timestamp}`,
+    measurement,
+  ));
+  return [...merged.values()].sort((a, b) =>
+    (a.measuredAt || a.timestamp || "").localeCompare(b.measuredAt || b.timestamp || ""),
+  );
+}
+
+function sameAlertRecords(current, incoming) {
+  if (current === incoming) return true;
+  if (!Array.isArray(incoming) || current.length !== incoming.length) return false;
+  const fields = ["id", "deviceId", "deviceName", "type", "value", "unit", "severity", "triggeredAt"];
+  return current.every((alert, index) => fields.every((field) => alert[field] === incoming[index]?.[field]));
+}
+
 function Layout({ children, alertCount }) {
   const loc = useLocation(),
     [open, setOpen] = useState(false),
     session = useSession();
-  const active = nav.find((n) => n[0] === loc.pathname);
+  const visibleNav = isAdmin(session) ? [...nav, ["/utilisateurs", "Utilisateurs", Users]] : nav;
+  const active = visibleNav.find((n) => n[0] === loc.pathname);
   return (
     <div className="shell">
       <aside className={`sidebar ${open ? "sidebar-open" : ""}`}>
         <div className="brand">
-          <span className="brand-icon">
-            <Cloud size={21} />
-          </span>
-          <span>
-            iot<span className="brand-light">cloud</span>
-            <small>MANAGER</small>
-          </span>
-          <button
-            className="icon-button close-nav"
-            onClick={() => setOpen(false)}
-          >
-            <X />
-          </button>
+          <span className="brand-icon"> <Cloud size={21} /></span>
+          <span> iot<span className="brand-light">cloud</span> <small>MANAGER</small> </span>
+          <button className="icon-button close-nav" onClick={() => setOpen(false)}> <X /> </button>
         </div>
         <div className="workspace-label">ESPACE DE TRAVAIL</div>
         <nav>
-          {nav.map(([to, title, Icon]) => (
-            <NavLink
-              key={to}
-              to={to}
-              onClick={() => setOpen(false)}
-              className={({ isActive }) =>
-                `nav-link ${isActive ? "selected" : ""}`
-              }
-            >
-              <Icon size={18} />
-              <span>{title}</span>
-              {title === "Alertes" && <b className="nav-count">{alertCount}</b>}
+          {visibleNav.map(([to, title, Icon]) => (
+            <NavLink key={to} to={to} onClick={() => setOpen(false)} className={({ isActive }) => `nav-link ${isActive ? "selected" : ""}`}>
+              <Icon size={18}/> <span>{title}</span> {title === "Alertes" && <b className="nav-count">{alertCount}</b>}
             </NavLink>
           ))}
         </nav>
         <div className="sidebar-bottom">
           <div className="connection">
-            <i />
-            Mode {devicesService.mode === "api" ? "API" : "démonstration"}
-            <span>
-              {devicesService.mode === "api" ? "Spring Boot" : "Local"}
-            </span>
+            <i /> Mode {devicesService.mode === "api" ? "API" : "démonstration"}
+            <span>{devicesService.mode === "api" ? "Spring Boot" : "Local"} </span>
           </div>
-          <a className="nav-link help">
-            <CircleHelp size={18} />
-            Centre d’aide
-          </a>
+          <a className="nav-link help"> <CircleHelp size={18} /> Centre d’aide </a>
           <div className="user">
-            <div className="avatar">
-              {(session?.username || "U").slice(0, 2).toUpperCase()}
-            </div>
-            <div className="user-info">
-              {session?.username}
-              <small>{session?.role}</small>
-            </div>
+            <div className="avatar"> {(session?.username || "U").slice(0, 2).toUpperCase()} </div>
+            <div> {session?.username} <small>{session?.role === "ADMIN" ? "Administrateur" : session?.role === "USER" ? "Lecture seule" : "Accès limité"}</small></div>
+            <button
+              className="more"
+              onClick={() => {
+                clearSession();
+                window.location.assign("/login");
+              }}
+            >
+              Déconnexion
+            </button>
           </div>
-          <button
-            className="logout-button"
-            type="button"
-            onClick={() => {
-              clearSession();
-              window.location.assign("/login");
-            }}
-          >
-            <LogOut size={16} aria-hidden="true" />
-            <span>Déconnexion</span>
-          </button>
         </div>
       </aside>
       {open && (
@@ -159,6 +111,7 @@ function Layout({ children, alertCount }) {
           onClick={() => setOpen(false)}
         />
       )}
+      
       <main className="main">
         <header className="topbar">
           <button
@@ -333,6 +286,7 @@ function Dashboard({
   loading,
   error,
   onRefresh,
+  refreshing,
   updatedAt,
 }) {
   const online = devices.filter((d) => d.status === "online").length,
@@ -390,7 +344,7 @@ function Dashboard({
         title="Vue d’ensemble"
         description="Suivez l’activité de votre parc IoT en temps réel."
         action={
-          <button className="button secondary refresh" onClick={onRefresh}>
+          <button className="button secondary refresh" onClick={onRefresh} disabled={refreshing}>
             <RefreshCw size={14} />{" "}
             {updatedAt ? `Actualisé ${stamp(updatedAt)}` : "Actualiser"}
           </button>
@@ -785,13 +739,16 @@ function SensorForm({ initial, onClose, onSave, devices }) {
     </div>
   );
 }
-function Sensors({ devices, reload }) {
+function Sensors({ devices, reload, error, refreshing, onDeviceRefresh }) {
+  const session = useSession();
+  const canManage = isAdmin(session);
   const [query, setQuery] = useState(""),
     [status, setStatus] = useState("all"),
     [place, setPlace] = useState("all"),
     [page, setPage] = useState(1),
     [editing, setEditing] = useState(null),
     [adding, setAdding] = useState(false),
+    [commandDevice, setCommandDevice] = useState(null),
     [notice, setNotice] = useState("");
   const pageSize = 8;
   const places = [...new Set(devices.map((d) => d.location).filter(Boolean))];
@@ -806,6 +763,7 @@ function Sensors({ devices, reload }) {
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const visible = filtered.slice((page - 1) * pageSize, page * pageSize);
   const save = async (form) => {
+    requireAdmin(session);
     if (editing) await devicesService.update(editing.id, form);
     else await devicesService.create(form);
     await reload();
@@ -820,12 +778,13 @@ function Sensors({ devices, reload }) {
         eyebrow="GESTION DU PARC"
         title="Capteurs"
         description="Gérez vos capteurs et suivez leur état de connexion."
-        action={
+        action={canManage && (
           <button className="button primary" onClick={() => setAdding(true)}>
             <Plus size={17} /> Ajouter un capteur
           </button>
-        }
+        )}
       />
+      {error && <div className="error-state"><AlertTriangle />{error}<button className="button secondary" onClick={reload} disabled={refreshing}>Réessayer</button></div>}
       {notice && <div className="success-banner">{notice}</div>}
       <section className="card inventory">
         <div className="inventory-head">
@@ -836,12 +795,12 @@ function Sensors({ devices, reload }) {
               votre parc
             </p>
           </div>
-          <button className="button secondary refresh" onClick={reload}>
+          <button className="button secondary refresh" onClick={reload} disabled={refreshing}>
             <RefreshCw size={15} /> Actualiser
           </button>
         </div>
         <div className="filters">
-          <label className={`search ${query.trim() ? "filter-active" : ""}`}>
+          <label className="search">
             <Search size={17} />
             <input
               value={query}
@@ -854,7 +813,6 @@ function Sensors({ devices, reload }) {
           </label>
           <select
             aria-label="Filtrer par statut"
-            className={status !== "all" ? "filter-active" : ""}
             value={status}
             onChange={(e) => {
               setPage(1);
@@ -867,7 +825,6 @@ function Sensors({ devices, reload }) {
           </select>
           <select
             aria-label="Filtrer par emplacement"
-            className={place !== "all" ? "filter-active" : ""}
             value={place}
             onChange={(e) => {
               setPage(1);
@@ -882,7 +839,7 @@ function Sensors({ devices, reload }) {
           <SlidersHorizontal size={17} className="filter-icon" />
         </div>
         <div className="table-scroll">
-          <table>
+          <table className="sensor-table">
             <thead>
               <tr>
                 <th>CAPTEUR</th>
@@ -892,7 +849,7 @@ function Sensors({ devices, reload }) {
                 <th>STATUT</th>
                 <th>ACTIVÉ</th>
                 <th>DERNIÈRE COMMUNICATION</th>
-                <th></th>
+                <th>COMMANDES ET ACTIONS</th>
               </tr>
             </thead>
             <tbody>
@@ -924,13 +881,15 @@ function Sensors({ devices, reload }) {
                       </div>
                     </td>
                     <td>
-                      {(d.lastMeasurements || []).map((m, i) => (
-                        <span key={m.type + i}>
-                          {labels[m.type] || m.type}: {m.value} {m.unit} ?{" "}
-                          {m.timestamp}
-                        </span>
-                      ))}
-                      {!d.lastMeasurements?.length ? "?" : null}
+                      <div className="measurement-list">
+                        {(d.lastMeasurements || []).map((m, i) => (
+                          <span key={m.type + i}>
+                            {labels[m.type] || m.type}: {m.value} {m.unit} ·{" "}
+                            {m.timestamp}
+                          </span>
+                        ))}
+                      </div>
+                      {!d.lastMeasurements?.length ? "—" : null}
                     </td>
                     <td>
                       <Badge status={d.status} />
@@ -943,47 +902,53 @@ function Sensors({ devices, reload }) {
                     </td>
                     <td className="date-cell">{stamp(d.lastSeenAt)}</td>
                     <td>
-                      <div className="device-actions">
-                        <button
-                          className="table-action"
-                          aria-label={`Modifier ${d.name}`}
-                          onClick={() => setEditing(d)}
-                        >
-                          <Edit2 size={14} />
-                          <span>Modifier</span>
-                        </button>
-                        <button
-                          className={`table-action ${d.enabled ? "toggle-on" : "toggle-off"}`}
-                          onClick={async () => {
+                      {canManage && <div className="sensor-actions">
+                      <button
+                        className="edit-button"
+                        aria-label={`Modifier ${d.name}`}
+                        onClick={() => { requireAdmin(session); setEditing(d); }}
+                      >
+                        <Edit2 size={16} />
+                      </button>
+                      <button
+                        className="edit-button"
+                        onClick={() => { try { requireAdmin(session); setCommandDevice(d); } catch (e) { setNotice(apiErrorMessage(e)); } }}
+                      >
+                        Commandes
+                      </button>
+                      <button
+                        className="edit-button"
+                        aria-label={`${d.enabled ? "Désactiver" : "Activer"} administrativement ${d.name}`}
+                        onClick={async () => {
+                          try { requireAdmin(session); } catch (e) { setNotice(apiErrorMessage(e)); return; }
+                          try {
+                            await devicesService.setEnabled(d.id, !d.enabled);
+                            await reload();
+                          } catch (e) {
+                            setNotice(apiErrorMessage(e));
+                          }
+                        }}
+                      >
+                        {d.enabled ? "Désactiver (admin)" : "Activer (admin)"}
+                      </button>
+                      <button
+                        className="edit-button"
+                        aria-label={`Supprimer ${d.name}`}
+                        onClick={async () => {
+                          try { requireAdmin(session); } catch (e) { setNotice(apiErrorMessage(e)); return; }
+                          if (window.confirm(`Supprimer ${d.name} ?`)) {
                             try {
-                              await devicesService.setEnabled(d.id, !d.enabled);
+                              await devicesService.remove(d.id);
                               await reload();
                             } catch (e) {
                               setNotice(apiErrorMessage(e));
                             }
-                          }}
-                        >
-                          <Power size={14} />
-                          <span>{d.enabled ? "Désactiver" : "Activer"}</span>
-                        </button>
-                        <button
-                          className="table-action danger"
-                          aria-label={`Supprimer ${d.name}`}
-                          onClick={async () => {
-                            if (window.confirm(`Supprimer ${d.name} ?`)) {
-                              try {
-                                await devicesService.remove(d.id);
-                                await reload();
-                              } catch (e) {
-                                setNotice(apiErrorMessage(e));
-                              }
-                            }
-                          }}
-                        >
-                          <Trash2 size={14} />
-                          <span>Supprimer</span>
-                        </button>
-                      </div>
+                          }
+                        }}
+                      >
+                        Supprimer
+                      </button>
+                      </div>}
                     </td>
                   </tr>
                 );
@@ -1024,7 +989,7 @@ function Sensors({ devices, reload }) {
           </div>
         </div>
       </section>
-      {(adding || editing) && (
+      {canManage && (adding || editing) && (
         <SensorForm
           initial={editing}
           devices={devices}
@@ -1035,6 +1000,7 @@ function Sensors({ devices, reload }) {
           onSave={save}
         />
       )}
+      {canManage && commandDevice && <Suspense fallback={<div className="load-state" role="status"><RefreshCw className="spin" />Chargement des commandes…</div>}><DeviceCommandsDialog device={devices.find(device => device.id === commandDevice.id) || commandDevice} session={session} onClose={() => setCommandDevice(null)} onDeviceRefresh={onDeviceRefresh} /></Suspense>}
     </>
   );
 }
@@ -1108,55 +1074,29 @@ function Devices({ devices }) {
     </>
   );
 }
-function Alerts({ devices }) {
-  const [alerts, setAlerts] = useState([]),
-    [loading, setLoading] = useState(true),
-    [error, setError] = useState(""),
-    [device, setDevice] = useState("all"),
-    [severity, setSeverity] = useState("all");
-  const load = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const rows =
-        device === "all"
-          ? await alertsService.list()
-          : await alertsService.byDevice(device);
-      setAlerts(rows.map((a) => ({ ...a, severity: a.severity || "WARNING" })));
-    } catch (e) {
-      setError(apiErrorMessage(e));
-    } finally {
-      setLoading(false);
-    }
+function Alerts({ devices, alerts, error, loading, refreshing, onRefresh, session, types, typesError }) {
+  const [device, setDevice] = useState("all"),
+    [severity, setSeverity] = useState("all"),
+    [tab, setTab] = useState("history");
+  const admin = isAdmin(session);
+  const handleTabKeyDown = (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const nextTab = event.key === "Home" ? "history" : event.key === "End" ? "thresholds" : tab === "history" ? "thresholds" : "history";
+    setTab(nextTab);
+    requestAnimationFrame(() => document.getElementById(`alerts-tab-${nextTab}`)?.focus());
   };
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    setError("");
-    (device === "all" ? alertsService.list() : alertsService.byDevice(device))
-      .then((rows) => {
-        if (alive)
-          setAlerts(
-            rows.map((a) => ({ ...a, severity: a.severity || "WARNING" })),
-          );
-      })
-      .catch((e) => {
-        if (alive) setError(apiErrorMessage(e));
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [device]);
-  const visible = alerts.filter(
+  const normalizedAlerts = alerts.map((a) => ({ ...a, severity: a.severity || "WARNING" }));
+  const deviceAlerts = device === "all"
+    ? normalizedAlerts
+    : normalizedAlerts.filter((alert) => alert.deviceId === device);
+  const visible = deviceAlerts.filter(
       (a) =>
         severity === "all" || String(a.severity).toUpperCase() === severity,
     ),
     severities = [
       ...new Set(
-        alerts.map((a) => String(a.severity || "WARNING").toUpperCase()),
+        deviceAlerts.map((a) => String(a.severity || "WARNING").toUpperCase()),
       ),
     ];
   return (
@@ -1166,7 +1106,11 @@ function Alerts({ devices }) {
         title="Alertes"
         description="Consultez les alertes déclenchées par les mesures des capteurs."
       />
-      <section className="card inventory">
+      {admin && <div className="alert-tabs" role="tablist" aria-label="Sections des alertes" onKeyDown={handleTabKeyDown}>
+        <button id="alerts-tab-history" role="tab" aria-controls="alerts-panel-history" tabIndex={tab === "history" ? 0 : -1} aria-selected={tab === "history"} className={tab === "history" ? "selected" : ""} onClick={() => setTab("history")}>Historique</button>
+        <button id="alerts-tab-thresholds" role="tab" aria-controls="alerts-panel-thresholds" tabIndex={tab === "thresholds" ? 0 : -1} aria-selected={tab === "thresholds"} className={tab === "thresholds" ? "selected" : ""} onClick={() => setTab("thresholds")}>Seuils d’alerte</button>
+      </div>}
+      {admin && tab === "thresholds" ? <div id="alerts-panel-thresholds" role="tabpanel" aria-labelledby="alerts-tab-thresholds" tabIndex={0}><AlertThresholds devices={devices} types={types} typesError={typesError} onRetryTypes={onRefresh} /></div> : <section id={admin ? "alerts-panel-history" : undefined} role={admin ? "tabpanel" : undefined} aria-labelledby={admin ? "alerts-tab-history" : undefined} tabIndex={admin ? 0 : undefined} className="card inventory">
         <div className="inventory-head">
           <div>
             <h2>Historique des alertes</h2>
@@ -1175,14 +1119,13 @@ function Alerts({ devices }) {
               l’historique
             </p>
           </div>
-          <button className="button secondary refresh" onClick={load}>
+          <button className="button secondary refresh" onClick={onRefresh} disabled={refreshing}>
             <RefreshCw size={15} /> Actualiser
           </button>
         </div>
         <div className="filters">
           <select
             aria-label="Filtrer par capteur"
-            className={device !== "all" ? "filter-active" : ""}
             value={device}
             onChange={(e) => setDevice(e.target.value)}
           >
@@ -1195,7 +1138,6 @@ function Alerts({ devices }) {
           </select>
           <select
             aria-label="Filtrer par gravité"
-            className={severity !== "all" ? "filter-active" : ""}
             value={severity}
             onChange={(e) => setSeverity(e.target.value)}
           >
@@ -1216,19 +1158,19 @@ function Alerts({ devices }) {
           <div className="error-state">
             <AlertTriangle />
             {error}
-            <button className="button secondary" onClick={load}>
+            <button className="button secondary" onClick={onRefresh} disabled={refreshing}>
               Réessayer
             </button>
           </div>
         )}
-        {loading ? (
+        {loading && !deviceAlerts.length ? (
           <div className="load-state">
             <RefreshCw className="spin" />
             Chargement des alertes…
           </div>
-        ) : !error ? (
+        ) : (
           <div className="table-scroll">
-            <table>
+            <table className="alert-table">
               <thead>
                 <tr>
                   <th>TYPE</th>
@@ -1264,212 +1206,191 @@ function Alerts({ devices }) {
                 <Bell size={28} />
                 <b>Aucune alerte trouvée</b>
                 <span>
-                  {alerts.length
+                {deviceAlerts.length
                     ? "Modifiez le filtre de gravité."
                     : "Aucune alerte dans l’historique."}
                 </span>
               </div>
             )}
           </div>
-        ) : null}
+        )}
       </section>
+      }
     </>
   );
 }
-function DataPage({ devices }) {
-  const [types, setTypes] = useState([]),
-    [type, setType] = useState(""),
-    [device, setDevice] = useState("all"),
-    [start, setStart] = useState(""),
-    [end, setEnd] = useState(""),
-    [rows, setRows] = useState([]),
-    [loading, setLoading] = useState(true),
-    [error, setError] = useState("");
+function DataPage({ devices, types, alerts, typesError, typesLoading, onRetryTypes }) {
+  const typeOptions = useMemo(() => normalizeMeasurementTypes(types), [types]);
+  const availableDevices = Array.isArray(devices) ? devices.filter((item) => item?.deviceId) : [];
+  const [type, setType] = useState("");
+  const [device, setDevice] = useState("all");
+  const [end, setEnd] = useState(() => toLocalDateTimeInput(new Date()));
+  const [start, setStart] = useState(() => toLocalDateTimeInput(new Date(Date.now() - 24 * 60 * 60 * 1000)));
+  const [rows, setRows] = useState([]);
+  const [loadedFilterKey, setLoadedFilterKey] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [retryVersion, setRetryVersion] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const deviceIds = availableDevices.map((item) => item.deviceId).join("\u0000");
+  const filterKey = `${device}\u0000${type}\u0000${start}\u0000${end}`;
+
   useEffect(() => {
-    measurementsService
-      .types()
-      .then((items) => {
-        const values = items
-          .map((x) => (typeof x === "string" ? x : x.type || x.name))
-          .filter(Boolean);
-        setTypes(values);
-        setType(values[0] || "");
-      })
-      .catch((e) => setError(apiErrorMessage(e)));
-  }, []);
+    if (!type && typeOptions.length) setType(typeOptions[0].type);
+  }, [type, typeOptions]);
+
   useEffect(() => {
-    if (!devices.length || !type) return;
+    if (!type) {
+      setLoading(Boolean(typesLoading));
+      return undefined;
+    }
+    if (!deviceIds) {
+      setLoading(false);
+      setError("");
+      setRows([]);
+      return undefined;
+    }
+    if (!start || !end) {
+      setLoading(false);
+      setError("Renseignez les deux dates pour consulter une période.");
+      return undefined;
+    }
+    if (start > end) {
+      setLoading(false);
+      setError("La date de début doit précéder la date de fin.");
+      return undefined;
+    }
+
+    const aborter = new AbortController();
     let active = true;
     setLoading(true);
-    if (start && end && start > end) {
-      setError("Start date must be before end date.");
-      setRows([]);
-      setLoading(false);
-      return;
-    }
-    const selected =
-      device === "all" ? devices : devices.filter((d) => d.deviceId === device);
-    Promise.allSettled(
-      selected.map((d) =>
-        measurementsService.query(d.deviceId, {
-          type,
-          start: start ? start.replace(" ", "T") + ":00" : undefined,
-          end: end ? end.replace(" ", "T") + ":59" : undefined,
-        }),
-      ),
-    ).then((results) => {
+    setError("");
+    const allDeviceIds = deviceIds.split("\u0000").filter(Boolean);
+    const selected = device === "all" ? allDeviceIds : allDeviceIds.filter((id) => id === device);
+    const requestStart = `${start}:00`;
+    const requestEnd = `${end}:59`;
+    Promise.allSettled(selected.map((deviceId) => measurementsService.query(deviceId, {
+      type,
+      start: requestStart,
+      end: requestEnd,
+      signal: aborter.signal,
+    }))).then((results) => {
       if (!active) return;
-      const failed = results.filter((r) => r.status === "rejected");
-      setRows(
-        results
-          .flatMap((r) => (r.status === "fulfilled" ? r.value : []))
-          .sort((a, b) =>
-            (a.measuredAt || "").localeCompare(b.measuredAt || ""),
-          ),
-      );
-      if (failed.length)
-        setError(
-          failed.length === selected.length
-            ? "Unable to load measurements."
-            : "Some device measurements could not be loaded.",
-        );
-      else setError("");
+      const failed = results.filter((result) => result.status === "rejected");
+      const succeeded = results.filter((result) => result.status === "fulfilled");
+      const nextRows = succeeded.flatMap((result) => Array.isArray(result.value) ? result.value : []);
+      if (succeeded.length) {
+        nextRows.sort((left, right) => String(left.measuredAt ?? "").localeCompare(String(right.measuredAt ?? "")));
+        setRows(nextRows);
+        setLoadedFilterKey(filterKey);
+      }
+      if (failed.length) {
+        const details = [...new Set(failed.map((result) => apiErrorMessage(result.reason)))];
+        setError(failed.length === selected.length
+          ? `Impossible de charger les mesures : ${details.join(" ")}`
+          : `Certaines mesures n’ont pas pu être chargées : ${details.join(" ")}`);
+      } else setError("");
       setLoading(false);
     });
-    return () => {
-      active = false;
-    };
-  }, [devices, device, type, start, end]);
-  const points = useMemo(() => {
-    const grouped = new Map();
-    rows.forEach((m) => {
-      const time = m.measuredAt || m.timestamp;
-      if (!time) return;
-      const point = grouped.get(time) || { time };
-      point[m.deviceId] = m.value;
-      grouped.set(time, point);
-    });
-    return [...grouped.values()].sort((a, b) => a.time.localeCompare(b.time));
-  }, [rows]);
-  const series =
-    device === "all" ? devices : devices.filter((d) => d.deviceId === device);
+    return () => { active = false; aborter.abort(); };
+  }, [deviceIds, device, type, start, end, filterKey, retryVersion, typesLoading]);
+
+  const series = device === "all" ? availableDevices : availableDevices.filter((item) => item.deviceId === device);
+  const chartData = useMemo(() => {
+    const keys = device === "all"
+      ? [...new Set(rows.map((row) => row.deviceId).filter(Boolean))]
+      : device ? [device] : [];
+    const completePoints = buildChartPoints(rows);
+    return { points: completePoints, sampledPoints: sampleChartPoints(completePoints, keys) };
+  }, [rows, device]);
+  const { points, sampledPoints: chartPoints } = chartData;
+  const safeAlerts = useMemo(() => Array.isArray(alerts) ? alerts : [], [alerts]);
+  const alertMarkers = useMemo(() => findAlertMarkers(rows, safeAlerts, type), [rows, type, safeAlerts]);
+  const pageData = useMemo(() => paginateRows(rows, page, pageSize), [rows, page, pageSize]);
+  const typeUnit = typeOptions.find((item) => item.type === type)?.unit || rows.find((item) => item.type === type)?.unit || "";
+  const deviceNames = new Map(availableDevices.map((item) => [item.deviceId, item.name || item.deviceId]));
+  const staleResults = loadedFilterKey !== "" && loadedFilterKey !== filterKey;
+  const retry = () => setRetryVersion((value) => value + 1);
+  const colors = ["#3478ed", "#0f8b68", "#d08308", "#7351c8", "#c3473d", "#087f9c", "#a33f78", "#54872e", "#59677e", "#b26427"];
+
   return (
     <>
-      <PageTitle
-        eyebrow="TELEMETRY"
-        title="Data"
-        description="Explore measurement history."
-      />
-      <section className="card data-card">
+      <PageTitle eyebrow="TÉLÉMÉTRIE" title="Données" description="Consultez et comparez l’historique des mesures de vos capteurs." />
+      <section className="card data-card" aria-busy={loading}>
         <div className="filters data-filters">
-          <label>
-            Measurement type
-            <select
-              className={type && type !== types[0] ? "filter-active" : ""}
-              value={type}
-              onChange={(e) => setType(e.target.value)}
-            >
-              {types.map((t) => (
-                <option key={t} value={t}>
-                  {labels[t] || t}
-                </option>
-              ))}
+          <label htmlFor="data-type">Type de mesure
+            <select id="data-type" value={type} disabled={typeOptions.length === 0} onChange={(event) => { setType(event.target.value); setPage(1); }}>
+              {typeOptions.map((item) => <option key={item.type} value={item.type}>{labels[item.type] || item.type}{item.unit ? ` (${item.unit})` : ""}</option>)}
             </select>
           </label>
-          <label>
-            Device
-            <select
-              className={device !== "all" ? "filter-active" : ""}
-              value={device}
-              onChange={(e) => setDevice(e.target.value)}
-            >
-              <option value="all">All devices</option>
-              {devices.map((d) => (
-                <option key={d.deviceId} value={d.deviceId}>
-                  {d.name}
-                </option>
-              ))}
+          <label htmlFor="data-device">Capteur
+            <select id="data-device" value={device} onChange={(event) => { setDevice(event.target.value); setPage(1); }}>
+              <option value="all">Tous les capteurs</option>
+              {availableDevices.map((item) => <option key={item.deviceId} value={item.deviceId}>{item.name || item.deviceId}</option>)}
             </select>
           </label>
-          <label>
-            Start
-            <input
-              className={start ? "filter-active" : ""}
-              type="datetime-local"
-              value={start}
-              onChange={(e) => setStart(e.target.value)}
-            />
+          <label htmlFor="data-start">Depuis
+            <input id="data-start" type="datetime-local" value={start} max={end || undefined} onChange={(event) => { setStart(event.target.value); setPage(1); }} />
           </label>
-          <label>
-            End
-            <input
-              className={end ? "filter-active" : ""}
-              type="datetime-local"
-              value={end}
-              onChange={(e) => setEnd(e.target.value)}
-            />
+          <label htmlFor="data-end">Jusqu’au
+            <input id="data-end" type="datetime-local" value={end} min={start || undefined} onChange={(event) => { setEnd(event.target.value); setPage(1); }} />
           </label>
         </div>
-        {error && <div className="form-error">{error}</div>}
-        {loading ? (
-          <div className="load-state">Loading measurements...</div>
-        ) : (
-          <>
-            <h2>Evolution - {labels[type] || type}</h2>
-            <ResponsiveContainer width="100%" height={300}>
-              <AreaChart data={points}>
-                <CartesianGrid stroke="#edf1f6" vertical={false} />
-                <XAxis dataKey="time" tickFormatter={stamp} />
-                <YAxis />
-                <Tooltip
-                  labelFormatter={(v) => v}
-                  formatter={(v) => [
-                    v + (rows.find((m) => m.type === type)?.unit || ""),
-                  ]}
-                />
-                {series.map((d, i) => (
-                  <Area
-                    key={d.deviceId}
-                    type="monotone"
-                    dataKey={d.deviceId}
-                    name={d.name}
-                    connectNulls
-                    stroke={["#3478ed", "#10b981", "#f59e0b", "#8b5cf6"][i % 4]}
-                    fill="none"
-                  />
-                ))}
-              </AreaChart>
-            </ResponsiveContainer>
-            <h2>Measurement history</h2>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Device</th>
-                    <th>Type</th>
-                    <th>Value</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((m, i) => (
-                    <tr key={m.deviceId + m.measuredAt + i}>
-                      <td>{m.measuredAt || m.timestamp}</td>
-                      <td>{m.deviceId}</td>
-                      <td>{labels[m.type] || m.type}</td>
-                      <td>
-                        {m.value} {m.unit}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!rows.length && (
-                <div className="empty">No measurements for these filters.</div>
-              )}
-            </div>
-          </>
-        )}
+
+        {typesError && <div className="data-page-error" role="alert">{typesError} <button className="button secondary" onClick={onRetryTypes}>Recharger les types</button></div>}
+        {!typesError && typeOptions.length === 0 && (typesLoading
+          ? <div className="load-state" role="status">Chargement des types de mesure…</div>
+          : <div className="empty" role="status">Aucun type de mesure n’est disponible.</div>)}
+        {error && <div className="data-page-error" role="alert"><AlertTriangle size={17} aria-hidden="true"/> <span>{error}</span><button className="button secondary" onClick={retry} disabled={loading}>Réessayer</button></div>}
+        {loading && rows.length > 0 && <p className="data-refreshing" role="status"><RefreshCw size={15} className="spin" aria-hidden="true"/> Actualisation des résultats ; les données précédentes restent visibles.</p>}
+        {loading && rows.length === 0 && !typesError && typeOptions.length > 0 && <div className="load-state" role="status">Chargement des mesures…</div>}
+        {staleResults && !loading && <p className="data-refreshing" role="status">Les résultats affichés correspondent aux derniers filtres chargés.</p>}
+
+        {typeOptions.length > 0 && <>
+          <section className="data-chart-section" aria-labelledby="data-chart-title">
+            <div className="data-chart-title"><h2 id="data-chart-title">Évolution · {labels[type] || type}{typeUnit ? ` (${typeUnit})` : ""}</h2><p>{points.length === chartPoints.length ? `${points.length} points` : `${chartPoints.length} points affichés sur ${points.length} · pics et creux conservés`}</p></div>
+            {chartPoints.length === 0 ? <div className="data-chart-empty">Aucune mesure numérique datée ne correspond à ces filtres.</div> : <>
+              <div className="data-chart-frame">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={chartPoints} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
+                    <CartesianGrid stroke="#edf1f6" vertical={false}/>
+                    <XAxis dataKey="time" tickFormatter={stamp} minTickGap={28} tick={{ fontSize: 11, fill: "#64748b" }}/>
+                    <YAxis tick={{ fontSize: 11, fill: "#64748b" }} width={52}/>
+                    <Tooltip labelFormatter={(value) => stamp(value)} formatter={(value, name) => [`${value} ${typeUnit}`, deviceNames.get(name) || name]}/>
+                    {series.map((item, index) => <Area key={item.deviceId} type="linear" dataKey={item.deviceId} name={item.name || item.deviceId} connectNulls stroke={colors[index % colors.length]} strokeWidth={2} fill="none" isAnimationActive={false}/>) }
+                    {alertMarkers.map((marker) => <ReferenceDot key={marker.alertId ?? `${marker.deviceId}-${marker.time}-${marker.value}`} x={marker.time} y={marker.value} r={4} fill="#c3473d" stroke="#fff" strokeWidth={2} isFront/>) }
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="measurement-legend" aria-label="Légende des capteurs">{series.map((item, index) => <span key={item.deviceId}><i style={{ background: colors[index % colors.length] }} aria-hidden="true"/>{item.name || item.deviceId}</span>)}</div>
+              {alertMarkers.length > 0 && <p className="data-alert-marker-note">Point rouge : mesure correspondant à une alerte existante ({alertMarkers.length}{alertMarkers.length === 100 ? ' dernières' : ''}).</p>}
+              {chartPoints.length < points.length && <p className="data-sampling-note">La courbe est échantillonnée pour rester fluide ; les extrêmes locaux restent inclus. Le tableau conserve toutes les mesures.</p>}
+            </>}
+          </section>
+
+          <section aria-labelledby="data-table-title">
+            <div className="data-table-heading"><div><h2 id="data-table-title">Historique des mesures</h2><p>{rows.length.toLocaleString("fr-FR")} résultat{rows.length === 1 ? "" : "s"} pour la période sélectionnée</p></div></div>
+            {rows.length === 0 && !loading ? <div className="empty" role="status">Aucune mesure pour ces filtres. Élargissez la période ou choisissez un autre type.</div> : <>
+              <div className="data-table-wrap">
+                <table className="data-table">
+                  <caption className="sr-only">Historique paginé des mesures filtrées</caption>
+                  <thead><tr><th scope="col">Date et heure</th><th scope="col">Capteur</th><th scope="col">Type</th><th scope="col">Valeur</th></tr></thead>
+                  <tbody>{pageData.rows.map((measurement, index) => <tr key={measurement.id ?? `${measurement.deviceId}-${measurement.measuredAt}-${index}`}>
+                    <td>{measurement.measuredAt ? stamp(measurement.measuredAt) : "Date inconnue"}</td>
+                    <td><span>{deviceNames.get(measurement.deviceId) || measurement.deviceId || "Capteur inconnu"}</span><small>{measurement.deviceId}</small></td>
+                    <td>{labels[measurement.type] || measurement.type || "Type inconnu"}</td>
+                    <td>{measurement.value ?? "—"} {measurement.unit || ""}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div>
+              {rows.length > 0 && <nav className="data-pagination" aria-label="Pagination de l’historique des mesures">
+                <span>Affichage de {pageData.start + 1} à {pageData.end} sur {rows.length.toLocaleString("fr-FR")} mesures</span>
+                <div className="data-pagination-controls"><label htmlFor="data-page-size">Lignes par page</label><select id="data-page-size" value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select><button type="button" aria-label="Page précédente" disabled={pageData.page <= 1} onClick={() => setPage(Math.max(1, pageData.page - 1))}><ChevronLeft size={18}/></button><span>Page {pageData.page} sur {pageData.pageCount}</span><button type="button" aria-label="Page suivante" disabled={pageData.page >= pageData.pageCount} onClick={() => setPage(Math.min(pageData.pageCount, pageData.page + 1))}><ChevronRight size={18}/></button></div>
+              </nav>}
+            </>}
+          </section>
+        </>}
       </section>
     </>
   );
@@ -1487,88 +1408,147 @@ function NotFound() {
   );
 }
 function AppContent() {
+  const session = useSession();
   const [devices, setDevices] = useState([]),
     [alerts, setAlerts] = useState([]),
     [history, setHistory] = useState([]),
     [types, setTypes] = useState([]),
     [loading, setLoading] = useState(true),
-    [error, setError] = useState(""),
+    [errors, setErrors] = useState({}),
+    [refreshing, setRefreshing] = useState(false),
     [updatedAt, setUpdatedAt] = useState(null);
-  const refreshing = useRef(false),
+  const refreshingRef = useRef(false),
+    mounted = useRef(false),
+    controller = useRef(null),
+    requestAborter = useRef(null),
     typesRequest = useRef(null),
-    lifecycle = useRef(0),
-    devicesRef = useRef(devices);
-  useEffect(() => {
-    devicesRef.current = devices;
-  }, [devices]);
-  const refreshDashboard = useCallback(async (life) => {
-    if (refreshing.current) return;
-    refreshing.current = true;
-    const errors = [];
+    typesLoaded = useRef(false),
+    typesAttempted = useRef(false),
+    loadedHistoryDevices = useRef(new Set()),
+    pendingHistoryDevices = useRef(new Set()),
+    devicesRef = useRef(devices),
+    historyRef = useRef(history),
+    errorsRef = useRef(errors);
+
+  const refreshDashboard = useCallback(async ({ retryStatic = false } = {}) => {
+    if (!mounted.current || refreshingRef.current) return false;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    const aborter = new AbortController();
+    requestAborter.current = aborter;
+    const updateError = (resource, message) => {
+      if ((errorsRef.current[resource] || "") === message) return;
+      const next = { ...errorsRef.current };
+      if (message) next[resource] = message;
+      else delete next[resource];
+      errorsRef.current = next;
+      setErrors(next);
+    };
     try {
-      const typePromise =
-        typesRequest.current ??
-        (typesRequest.current = measurementsService.types());
+      const shouldLoadTypes = !typesLoaded.current && (retryStatic || !typesAttempted.current);
+      if (shouldLoadTypes) {
+        typesAttempted.current = true;
+        typesRequest.current ??= Promise.resolve().then(() => measurementsService.types({ signal: aborter.signal }));
+      }
+      const typePromise = typesRequest.current ?? Promise.resolve(undefined);
       const [deviceResult, alertResult, typeResult] = await Promise.allSettled([
-        devicesService.list(),
-        alertsService.list(),
+        Promise.resolve().then(() => devicesService.list({ signal: aborter.signal })),
+        Promise.resolve().then(() => alertsService.list({ signal: aborter.signal })),
         typePromise,
       ]);
-      if (lifecycle.current !== life) return;
+      if (!mounted.current) return false;
       let nextDevices = devicesRef.current;
       if (deviceResult.status === "fulfilled") {
         nextDevices = deviceResult.value;
+        devicesRef.current = nextDevices;
         setDevices(nextDevices);
-      } else errors.push(`Capteurs : ${apiErrorMessage(deviceResult.reason)}`);
-      if (alertResult.status === "fulfilled") setAlerts(alertResult.value);
-      else errors.push(`Alertes : ${apiErrorMessage(alertResult.reason)}`);
-      if (typeResult.status === "fulfilled") setTypes(typeResult.value);
-      else {
-        errors.push(`Types de mesure : ${apiErrorMessage(typeResult.reason)}`);
+        const currentIds = new Set(nextDevices.map((device) => device.deviceId));
+        for (const deviceId of pendingHistoryDevices.current) {
+          if (!currentIds.has(deviceId)) pendingHistoryDevices.current.delete(deviceId);
+        }
+        for (const deviceId of currentIds) {
+          if (!loadedHistoryDevices.current.has(deviceId)) pendingHistoryDevices.current.add(deviceId);
+        }
+        updateError("devices", "");
+      } else updateError("devices", `Capteurs : ${apiErrorMessage(deviceResult.reason)}`);
+      if (alertResult.status === "fulfilled") {
+        setAlerts((current) => sameAlertRecords(current, alertResult.value) ? current : alertResult.value);
+        updateError("alerts", "");
+      } else updateError("alerts", `Alertes : ${apiErrorMessage(alertResult.reason)}`);
+      if (typeResult.status === "fulfilled" && typesRequest.current) {
+        if (Array.isArray(typeResult.value)) {
+          setTypes(typeResult.value);
+          typesLoaded.current = true;
+        }
         typesRequest.current = null;
+        updateError("types", "");
+      } else if (typeResult.status === "rejected") {
+        typesRequest.current = null;
+        updateError("types", `Types de mesure : ${apiErrorMessage(typeResult.reason)}`);
       }
+
+      let historyFailed = false;
       if (deviceResult.status === "fulfilled") {
+        const deviceIds = [...pendingHistoryDevices.current];
         const results = await Promise.allSettled(
-          nextDevices.map((device) =>
-            measurementsService.byDevice(device.deviceId),
+          deviceIds.map((deviceId) =>
+            Promise.resolve().then(() => measurementsService.byDevice(deviceId, { signal: aborter.signal })),
           ),
         );
-        if (lifecycle.current !== life) return;
-        const failed = results.filter((result) => result.status === "rejected");
-        setHistory(
-          results
-            .flatMap((result) =>
-              result.status === "fulfilled" ? result.value : [],
-            )
-            .sort((a, b) =>
-              (a.measuredAt || a.timestamp || "").localeCompare(
-                b.measuredAt || b.timestamp || "",
-              ),
-            ),
-        );
-        if (failed.length)
-          errors.push(
-            `${failed.length} historique(s) de mesure indisponible(s).`,
-          );
+        if (!mounted.current) return false;
+        for (let index = 0; index < results.length; index += 1) {
+          const result = results[index];
+          const deviceId = deviceIds[index];
+          if (result.status === "fulfilled") {
+            historyRef.current = mergeMeasurements(historyRef.current, result.value);
+            loadedHistoryDevices.current.add(deviceId);
+            pendingHistoryDevices.current.delete(deviceId);
+          } else historyFailed = true;
+        }
       }
-      setError(errors.join(" "));
-      setUpdatedAt(new Date().toISOString());
+      if (!mounted.current) return false;
+      if (deviceResult.status === "fulfilled") {
+        historyRef.current = mergeMeasurements(historyRef.current, latestMeasurements(nextDevices));
+        setHistory(historyRef.current);
+        updateError(
+          "history",
+          historyFailed ? "Certains historiques de mesure sont indisponibles." : "",
+        );
+      }
+      if (deviceResult.status === "fulfilled" && alertResult.status === "fulfilled") {
+        setUpdatedAt(new Date().toISOString());
+      }
+      return deviceResult.status === "fulfilled" && alertResult.status === "fulfilled";
     } finally {
-      refreshing.current = false;
-      if (lifecycle.current === life) setLoading(false);
+      refreshingRef.current = false;
+      if (requestAborter.current === aborter) requestAborter.current = null;
+      if (mounted.current) {
+        setRefreshing(false);
+        setLoading(false);
+      }
     }
   }, []);
   useEffect(() => {
-    const life = ++lifecycle.current;
-    const initialTimer = setTimeout(() => refreshDashboard(life), 0);
-    const timer = setInterval(() => refreshDashboard(life), 10000);
+    mounted.current = true;
+    const polling = createAutoRefreshController({ refresh: refreshDashboard });
+    controller.current = polling;
+    const startupTimer = setTimeout(() => polling.start(), 0);
     return () => {
-      clearTimeout(initialTimer);
-      clearInterval(timer);
-      lifecycle.current = life + 1;
+      mounted.current = false;
+      clearTimeout(startupTimer);
+      requestAborter.current?.abort();
+      polling.stop();
+      if (controller.current === polling) controller.current = null;
     };
   }, [refreshDashboard]);
-  const reload = () => refreshDashboard(lifecycle.current);
+  const reload = useCallback(() => controller.current?.refreshNow({ retryStatic: true }), []);
+  const refreshDevice = useCallback(async () => {
+    const current = await devicesService.list();
+    if (!mounted.current) return;
+    devicesRef.current = current;
+    setDevices(current);
+  }, []);
+  const error = Object.values(errors).filter(Boolean).join(" ");
   return (
     <Layout alertCount={alerts.length}>
       <Routes>
@@ -1583,6 +1563,7 @@ function AppContent() {
               loading={loading}
               error={error}
               onRefresh={reload}
+              refreshing={refreshing}
               updatedAt={updatedAt}
             />
           }
@@ -1598,6 +1579,7 @@ function AppContent() {
               loading={loading}
               error={error}
               onRefresh={reload}
+              refreshing={refreshing}
               updatedAt={updatedAt}
             />
           }
@@ -1619,13 +1601,14 @@ function AppContent() {
                 </button>
               </div>
             ) : (
-              <Sensors devices={devices} reload={reload} />
+              <Sensors devices={devices} reload={reload} error={[errors.devices, errors.history].filter(Boolean).join(" ")} refreshing={refreshing} onDeviceRefresh={refreshDevice} />
             )
           }
         />
         <Route path="/appareils" element={<Devices devices={devices} />} />
-        <Route path="/alertes" element={<Alerts devices={devices} />} />
-        <Route path="/donnees" element={<DataPage devices={devices} />} />
+        <Route path="/alertes" element={<Alerts devices={devices} alerts={alerts} error={errors.alerts} loading={loading} refreshing={refreshing} onRefresh={reload} session={session} types={types} typesError={errors.types} />} />
+        <Route path="/donnees" element={<DataPage devices={devices} types={types} alerts={alerts} typesError={errors.types} typesLoading={loading && !types.length} onRetryTypes={reload} />} />
+        <Route path="/utilisateurs" element={isAdmin(session) ? <Suspense fallback={<div className="load-state"><RefreshCw className="spin" />Chargement de la gestion des utilisateurs…</div>}><UsersPage session={session} /></Suspense> : <Navigate to="/dashboard" replace />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
     </Layout>
