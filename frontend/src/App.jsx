@@ -13,6 +13,7 @@ import AlertThresholds from "./components/AlertThresholds";
 import "./App.css";
 
 const UsersPage = lazy(() => import("./pages/UsersPage"));
+const DeviceCommandsDialog = lazy(() => import("./components/DeviceCommandsDialog"));
 
 const labels = {
   temperature: "Température", 
@@ -738,7 +739,7 @@ function SensorForm({ initial, onClose, onSave, devices }) {
     </div>
   );
 }
-function Sensors({ devices, reload, error, refreshing }) {
+function Sensors({ devices, reload, error, refreshing, onDeviceRefresh }) {
   const session = useSession();
   const canManage = isAdmin(session);
   const [query, setQuery] = useState(""),
@@ -747,6 +748,7 @@ function Sensors({ devices, reload, error, refreshing }) {
     [page, setPage] = useState(1),
     [editing, setEditing] = useState(null),
     [adding, setAdding] = useState(false),
+    [commandDevice, setCommandDevice] = useState(null),
     [notice, setNotice] = useState("");
   const pageSize = 8;
   const places = [...new Set(devices.map((d) => d.location).filter(Boolean))];
@@ -847,7 +849,7 @@ function Sensors({ devices, reload, error, refreshing }) {
                 <th>STATUT</th>
                 <th>ACTIVÉ</th>
                 <th>DERNIÈRE COMMUNICATION</th>
-                <th></th>
+                <th>COMMANDES ET ACTIONS</th>
               </tr>
             </thead>
             <tbody>
@@ -900,7 +902,7 @@ function Sensors({ devices, reload, error, refreshing }) {
                     </td>
                     <td className="date-cell">{stamp(d.lastSeenAt)}</td>
                     <td>
-                      {canManage && <>
+                      {canManage && <div className="sensor-actions">
                       <button
                         className="edit-button"
                         aria-label={`Modifier ${d.name}`}
@@ -910,6 +912,13 @@ function Sensors({ devices, reload, error, refreshing }) {
                       </button>
                       <button
                         className="edit-button"
+                        onClick={() => { try { requireAdmin(session); setCommandDevice(d); } catch (e) { setNotice(apiErrorMessage(e)); } }}
+                      >
+                        Commandes
+                      </button>
+                      <button
+                        className="edit-button"
+                        aria-label={`${d.enabled ? "Désactiver" : "Activer"} administrativement ${d.name}`}
                         onClick={async () => {
                           try { requireAdmin(session); } catch (e) { setNotice(apiErrorMessage(e)); return; }
                           try {
@@ -920,7 +929,7 @@ function Sensors({ devices, reload, error, refreshing }) {
                           }
                         }}
                       >
-                        {d.enabled ? "Désactiver" : "Activer"}
+                        {d.enabled ? "Désactiver (admin)" : "Activer (admin)"}
                       </button>
                       <button
                         className="edit-button"
@@ -939,7 +948,7 @@ function Sensors({ devices, reload, error, refreshing }) {
                       >
                         Supprimer
                       </button>
-                      </>}
+                      </div>}
                     </td>
                   </tr>
                 );
@@ -991,6 +1000,7 @@ function Sensors({ devices, reload, error, refreshing }) {
           onSave={save}
         />
       )}
+      {canManage && commandDevice && <Suspense fallback={<div className="load-state" role="status"><RefreshCw className="spin" />Chargement des commandes…</div>}><DeviceCommandsDialog device={devices.find(device => device.id === commandDevice.id) || commandDevice} session={session} onClose={() => setCommandDevice(null)} onDeviceRefresh={onDeviceRefresh} /></Suspense>}
     </>
   );
 }
@@ -1532,6 +1542,12 @@ function AppContent() {
     };
   }, [refreshDashboard]);
   const reload = useCallback(() => controller.current?.refreshNow({ retryStatic: true }), []);
+  const refreshDevice = useCallback(async () => {
+    const current = await devicesService.list();
+    if (!mounted.current) return;
+    devicesRef.current = current;
+    setDevices(current);
+  }, []);
   const error = Object.values(errors).filter(Boolean).join(" ");
   return (
     <Layout alertCount={alerts.length}>
@@ -1585,7 +1601,7 @@ function AppContent() {
                 </button>
               </div>
             ) : (
-              <Sensors devices={devices} reload={reload} error={[errors.devices, errors.history].filter(Boolean).join(" ")} refreshing={refreshing} />
+              <Sensors devices={devices} reload={reload} error={[errors.devices, errors.history].filter(Boolean).join(" ")} refreshing={refreshing} onDeviceRefresh={refreshDevice} />
             )
           }
         />

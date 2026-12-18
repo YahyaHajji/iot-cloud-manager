@@ -238,3 +238,47 @@ L’onglet **Seuils d’alerte** est visible uniquement pour ADMIN. Il utilise `
 6. Revenir à **Historique** : l’alerte produite doit apparaître au prochain rafraîchissement H2 (intervalle de 5 secondes, environ en conditions normales).
 
 Les tests automatisés couvrent le validateur, le payload et les services mock/API. Le scénario T8 n’est pas déclaré exécuté tant qu’il n’a pas été lancé contre l’infrastructure locale.
+
+## H5 — Commandes vers les capteurs
+
+Le dialogue **Capteurs → Commandes** est réservé aux ADMIN. Il envoie `set_interval`, `enable`, `disable` ou `ping` à `POST /api/devices/{id}/commands`, où `{id}` est l’identifiant numérique du capteur. L’activation administrative existante reste l’action distincte `PATCH /api/devices/{id}/enabled`. L’historique utilise `GET /api/devices/{id}/commands`. En mode API, seuls les statuts retournés par le backend sont affichés. En mode Mock, le service local simule le passage asynchrone de `PENDING` à `ACKNOWLEDGED`.
+
+Le suivi API interroge l’historique toutes les deux secondes pendant 15 secondes maximum. Il suit le `commandId` retourné par le POST et s’arrête sur `ACKNOWLEDGED`, `FAILED` ou `TIMEOUT`. Si l’API retourne encore `PENDING` à la fin du suivi, le dialogue conserve ce statut. Le rafraîchissement H2 du parc reste à cinq secondes.
+
+### Préparer l’intégration locale (manuel, non exécuté automatiquement)
+
+Le service `backend` du Compose actuel définit `MQTT_URL` sur le broker de démonstration distant. Pour T12, l’override ci-dessous force le backend de test à utiliser le service Mosquitto local uniquement. Lancer d’abord depuis la racine du dépôt :
+
+```powershell
+docker compose -f deploy/docker-compose.yml stop backend simulator
+docker compose -f deploy/docker-compose.yml up -d mosquitto postgres
+docker compose -f deploy/docker-compose.yml run --rm --service-ports -e MQTT_URL=tcp://mosquitto:1883 backend
+```
+
+Laisser le backend tourner dans ce terminal. Dans un second terminal PowerShell, définir le mot de passe local déjà créé pour le compte capteur `sensor-room-01`, puis démarrer le simulateur. Remplacer uniquement `LOCAL_MQTT_PASSWORD` par ce secret local :
+
+```powershell
+$env:MQTT_HOST = 'localhost'
+$env:MQTT_PORT = '1883'
+$env:MQTT_TLS = 'false'
+$env:SIMULATOR_SENSORS = '[{"deviceId":"sensor-room-01","intervalSec":5,"password":"LOCAL_MQTT_PASSWORD","types":["temperature","humidity"]},{"deviceId":"sensor-room-02","intervalSec":10,"password":"LOCAL_PASSWORD_SENSOR_ROOM_02","types":["temperature","co2","presence"]}]'
+$env:ANOMALY_EVERY_N = '0'
+python simulator/simulateur.py
+```
+
+Dans un troisième terminal, lancer le frontend en mode API, se connecter en ADMIN et ouvrir les commandes de `sensor-room-01` :
+
+```powershell
+Set-Location frontend
+$env:VITE_DATA_MODE = 'api'
+$env:VITE_API_BASE_URL = 'http://localhost:8080'
+npm.cmd run dev
+```
+
+### T12 — succès
+
+Dans **Capteurs → Commandes** pour `sensor-room-01`, saisir `10` secondes et appliquer. Vérifier l’apparition du vrai statut `PENDING` si elle est visible, puis `ACKNOWLEDGED`, et vérifier que le capteur affiche l’intervalle retourné par le backend. Comparer ensuite les heures de réception des mesures : elles doivent être espacées d’environ 10 secondes. Ne pas déclarer T12 réussi avant d’avoir observé ces résultats dans l’application et le backend.
+
+### Test TIMEOUT
+
+Arrêter le simulateur avec `Ctrl+C` dans son terminal et laisser le backend local actif. Dans l’application, envoyer `ping` au capteur de test `sensor-room-02`. Vérifier dans le dialogue ou l’historique que le backend passe réellement de `PENDING` à `TIMEOUT` après son délai de 10 secondes. Redémarrer le simulateur avec la commande `python simulator/simulateur.py` dans le terminal précédent. Ne pas utiliser cette procédure contre un broker distant.
