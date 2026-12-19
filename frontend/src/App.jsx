@@ -1,14 +1,15 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {BrowserRouter, NavLink,Route, Routes,useLocation, Navigate,} from "react-router-dom";
-import { Activity,AlertTriangle, BarChart3, Bell, ChevronLeft, ChevronRight,CircleHelp,Cloud,Database,Edit2,LayoutDashboard,MapPin, Menu,Plus, RefreshCw, Search,Server,SlidersHorizontal,Users,Wifi,WifiOff,X,} from "lucide-react";
+import { Activity,AlertTriangle, BarChart3, Bell, ChevronLeft, ChevronRight,CircleHelp,Cloud,Database,Download,Edit2,LayoutDashboard,MapPin, Menu,Plus, RefreshCw, Search,Server,SlidersHorizontal,Users,Wifi,WifiOff,X,} from "lucide-react";
 import {Area,AreaChart,CartesianGrid,Cell,Pie,PieChart,ReferenceDot,ResponsiveContainer,Tooltip,XAxis,YAxis, } from "recharts";
-import { devicesService, measurementsService, alertsService, apiErrorMessage, } from "./servicesLayer";
+import { API_BASE_URL, devicesService, measurementsService, alertsService, apiErrorMessage, } from "./servicesLayer";
 import { createAutoRefreshController } from "./utils/autoRefreshController";
 import { buildChartPoints, findAlertMarkers, normalizeMeasurementTypes, paginateRows, sampleChartPoints, toLocalDateTimeInput } from "./utils/measurementData";
 import { useSession, clearSession, isAdmin, requireAdmin } from "./auth";
 import Login from "./Login";
 import { validateSensor } from "./utils/sensorValidation";
+import { createMeasurementsCsv, swaggerUrl } from "./utils/csvExport";
 import AlertThresholds from "./components/AlertThresholds";
 import "./App.css";
 
@@ -88,7 +89,7 @@ function Layout({ children, alertCount }) {
             <i /> Mode {devicesService.mode === "api" ? "API" : "démonstration"}
             <span>{devicesService.mode === "api" ? "Spring Boot" : "Local"} </span>
           </div>
-          <a className="nav-link help"> <CircleHelp size={18} /> Centre d’aide </a>
+          <a className="nav-link help" href={swaggerUrl(API_BASE_URL, window.location.origin)} target="_blank" rel="noopener noreferrer"> <CircleHelp size={18} /> Documentation API (Swagger) </a>
           <div className="user">
             <div className="avatar"> {(session?.username || "U").slice(0, 2).toUpperCase()} </div>
             <div> {session?.username} <small>{session?.role === "ADMIN" ? "Administrateur" : session?.role === "USER" ? "Lecture seule" : "Accès limité"}</small></div>
@@ -1233,6 +1234,9 @@ function DataPage({ devices, types, alerts, typesError, typesLoading, onRetryTyp
   const [retryVersion, setRetryVersion] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [exportEmpty, setExportEmpty] = useState(false);
   const deviceIds = availableDevices.map((item) => item.deviceId).join("\u0000");
   const filterKey = `${device}\u0000${type}\u0000${start}\u0000${end}`;
 
@@ -1312,6 +1316,31 @@ function DataPage({ devices, types, alerts, typesError, typesLoading, onRetryTyp
   const deviceNames = new Map(availableDevices.map((item) => [item.deviceId, item.name || item.deviceId]));
   const staleResults = loadedFilterKey !== "" && loadedFilterKey !== filterKey;
   const retry = () => setRetryVersion((value) => value + 1);
+  const exportCsv = async () => {
+    if (loading || exporting || error || staleResults || !rows.length) return;
+    const selectedIds = device === "all" ? availableDevices.map(item => item.deviceId) : [device];
+    setExporting(true);
+    setExportError("");
+    setExportEmpty(false);
+    try {
+      const results = await Promise.all(selectedIds.map(deviceId => measurementsService.exportCsv(deviceId, {
+        type, start: `${start}:00`, end: `${end}:59`,
+      })));
+      const csv = createMeasurementsCsv(results);
+      if (csv === createMeasurementsCsv([])) { setExportEmpty(true); return; }
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `mesures-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (cause) {
+      setExportError(`Impossible d’exporter les mesures : ${apiErrorMessage(cause)}`);
+    } finally { setExporting(false); }
+  };
   const colors = ["#3478ed", "#0f8b68", "#d08308", "#7351c8", "#c3473d", "#087f9c", "#a33f78", "#54872e", "#59677e", "#b26427"];
 
   return (
@@ -1370,7 +1399,9 @@ function DataPage({ devices, types, alerts, typesError, typesLoading, onRetryTyp
           </section>
 
           <section aria-labelledby="data-table-title">
-            <div className="data-table-heading"><div><h2 id="data-table-title">Historique des mesures</h2><p>{rows.length.toLocaleString("fr-FR")} résultat{rows.length === 1 ? "" : "s"} pour la période sélectionnée</p></div></div>
+            <div className="data-table-heading"><div><h2 id="data-table-title">Historique des mesures</h2><p>{rows.length.toLocaleString("fr-FR")} résultat{rows.length === 1 ? "" : "s"} pour la période sélectionnée</p></div><button type="button" className="button secondary" onClick={exportCsv} disabled={loading || exporting || Boolean(error) || staleResults || !rows.length} aria-busy={exporting}><Download size={15}/>{exporting ? "Export en cours…" : "Exporter CSV"}</button></div>
+            {exportEmpty && <p className="data-refreshing" role="status">Aucune mesure à exporter pour ces filtres.</p>}
+            {exportError && <div className="data-page-error" role="alert">{exportError}<button className="button secondary" onClick={exportCsv} disabled={exporting}>Réessayer</button></div>}
             {rows.length === 0 && !loading ? <div className="empty" role="status">Aucune mesure pour ces filtres. Élargissez la période ou choisissez un autre type.</div> : <>
               <div className="data-table-wrap">
                 <table className="data-table">

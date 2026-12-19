@@ -171,5 +171,12 @@ export const measurementsService = {
       .map(m => ({ ...m, deviceId: m.deviceId || deviceId, measuredAt: m.measuredAt ?? m.timestamp ?? null }))
       .sort(compareMeasurementTime);
   },
+  async exportCsv(deviceId, { type, start, end, signal } = {}) {
+    if (mode === 'mock') return this.query(deviceId, { type, start, end, signal });
+    const { data } = await api.get(`/api/measurements/device/${encodeURIComponent(deviceId)}/export`, {
+      params: { type, start, end }, signal, responseType: 'text',
+    });
+    return data;
+  },
 };
 export { apiErrorMessage };
